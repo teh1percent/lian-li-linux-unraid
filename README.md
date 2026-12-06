@@ -105,6 +105,20 @@ Click the container's icon and choose **WebUI**, or go to `http://<your-server>:
 
 The last few are under **Show more settings** in the container's settings.
 
+## On AsgardOS
+
+The same image runs on [AsgardOS](https://asgardos.io) as an app. There it reads drive temperatures, pool usage and pool health from AsgardOS's API instead of Unraid's files, and the screens and alerts say AsgardOS instead of Unraid. The "Parity errors" alert becomes "AsgardOS alerts firing", which watches the Realm's firing alerts. It only reads what AsgardOS already collected, so sleeping drives stay asleep.
+
+- **From the AsgardOS App Store**, with "Let this app read this Realm's stats" ticked, AsgardOS makes a view-only API token for the app and sets the connection up. Nothing else to do.
+- **By hand**, set `PLATFORM=asgardos` on the container. Then open the dashboard's **System** page and fill in the AsgardOS card: the node's address (`https://<node>:8443`), a view-only API token (AsgardOS **Access › API tokens**, role Viewer) and, optionally, the node the fans are in. The first connection trusts the Realm certificate the address sends. Compare its fingerprint with the one in AsgardOS.
+
+| Variable | What it's for |
+|---|---|
+| `PLATFORM` | `asgardos` to use AsgardOS names and the AsgardOS card. |
+| `ASGARDOS_URL`, `ASGARDOS_TOKEN`, `ASGARDOS_CA`, `ASGARDOS_NODE` | Set by AsgardOS when it sets up the connection: address, view-only token, Realm CA certificate (PEM) and node. When they're set, the System page can't change them. |
+
+The token is kept in `extras/asgardos.json` in AppData, readable only by the app, and isn't part of the settings download.
+
 ## Hardware
 
 Tested in this container with **UNI FAN TL V3 Wireless LCD** fans and a wired **TL Flex LCD** screen.
@@ -194,7 +208,7 @@ Settings are stored in `extras/settings.json` in AppData, chart data in `extras/
 One container runs:
 
 - `lianli-daemon --system` as the `lianli` user, the same way upstream's `lianli-daemon-system.service` does. It keeps fan curves, RGB and LCDs running.
-- The dashboard on port 6090, plus the Unraid stats and LCD automation (Node, no dependencies).
+- The dashboard on port 6090, plus the Unraid or AsgardOS stats and LCD automation (Node, no dependencies).
 
 The image installs the upstream **Debian 13 release `.deb`**, checked against the release's `SHA256SUMS`, so there is no Rust or Node build. The upstream desktop GUI is removed, so there's no X display, VNC or second port.
 
@@ -205,7 +219,7 @@ Dockerfile                       debian:trixie-slim + upstream .deb
 rootfs/usr/local/bin/
   entrypoint.sh                  container setup that systemd/tmpfiles/udev would normally do
   sync-devices.sh                mirrors /dev/bus/usb and /dev/hidraw* from sysfs (udev stand-in)
-rootfs/opt/lianli-extras/        dashboard, Unraid stats and LCD automation
+rootfs/opt/lianli-extras/        dashboard, Unraid and AsgardOS stats, LCD automation
 rootfs/etc/supervisor/supervisord.conf
 tests/                           mock daemon tests and template checks
 templates/lian-li-linux.xml      Unraid Docker template

@@ -328,3 +328,15 @@ input[type=file]::file-selector-button { font: inherit; min-height: 38px; paddin
 .recent-dot { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 2px solid var(--card); box-shadow: 0 0 0 1px var(--line-strong); cursor: pointer; }
 .recent-dot:hover { box-shadow: 0 0 0 2px var(--accent); }
 .fan-sync-warning { margin: 0 0 10px; padding: 8px 10px; border-left: 3px solid var(--warn); background: var(--warn-soft); border-radius: var(--radius-small); font-size: 13px; }
+
+/* AsgardOS: purple accent, as in AsgardOS's own UI. Unraid keeps blue. */
+:root[data-platform="AsgardOS"] { --accent: #6d47d9; --accent-soft: #ede7fb; --accent-text: #ffffff; }
+@media (prefers-color-scheme: dark) {
+  :root[data-platform="AsgardOS"] { --accent: #ab8cff; --accent-soft: #2a2145; --accent-text: #14101f; }
+}
+.table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+.table th { text-align: left; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 6px; border-bottom: 1px solid var(--line); }
+.table td { padding: 7px 6px; border-bottom: 1px solid var(--line); }
+.table tr:last-child td { border-bottom: 0; }
+/* AsgardOS never marks the selected tab with a stripe on one edge. */
+:root[data-platform="AsgardOS"] nav button[aria-selected="true"] { box-shadow: none; }

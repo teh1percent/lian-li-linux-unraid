@@ -39,9 +39,14 @@ const { createMaintenance } = require('./lib/maintenance');
 const { createScreens } = require('./lib/screens');
 const { buildTemplates, screenFamilies, screenGroups } = require('./lib/templates');
 const { COLOR_KEYS, PRESETS, DEFAULT_LIMITS, isColor, validColors, pickColors, validLimits, themeExists, themeColors } = require('./lib/themes');
-const { readStats, selectStorage, writeStats } = require('./lib/unraid');
+const { readStats, selectStorage, writeStats, EMPTY_VALUES } = require('./lib/unraid');
+const { AsgardSource } = require('./lib/asgardos');
+const { platform, setPlatform, isAsgard } = require('./lib/platform');
 
 const STATS_INTERVAL_MS = 5000;
+const ASGARD_INTERVAL_MS = 10000;
+// How long the last AsgardOS reading stays on the screens when a read fails.
+const ASGARD_STALE_MS = 60000;
 const ENGINE_INTERVAL_MS = 15000;
 const HISTORY_INTERVAL_MS = 60000;
 const HISTORY_SAVE_EVERY = 10;
@@ -125,7 +130,7 @@ function listMedia(dir) {
   return found.sort();
 }
 
-function createApp({ daemon, engine, store, options, history, auth, system }) {
+function createApp({ daemon, engine, store, options, history, auth, system, asgard = null, readAsgard = async () => {} }) {
   const publicDir = path.join(__dirname, 'public');
   const alertIds = new Set(Object.values(ALERT_TEMPLATES));
   const selectable = (colors = PRESETS.default, limits = store.data.limits) => (
@@ -214,6 +219,8 @@ function createApp({ daemon, engine, store, options, history, auth, system }) {
     const shown = store.data;
     const base = {
       passwordResetOn: auth.resetOn,
+      platform: platform.name,
+      asgardos: asgard ? asgard.view() : null,
       time: engine.now().toISOString(),
       localTime: engine.now().toLocaleString(),
       timezone: process.env.TZ || 'UTC',
@@ -594,6 +601,37 @@ function createApp({ daemon, engine, store, options, history, auth, system }) {
     }
   }
 
+  // The AsgardOS connection on the System page. Errors are the person's to fix
+  // (address, token), so they come back as plain messages.
+  async function connectAsgard(body) {
+    check(asgard && isAsgard(), 'This app is not running on AsgardOS');
+    check(typeof body.url === 'string' && body.url.length <= 300, 'Enter the AsgardOS address');
+    check(typeof body.token === 'string' && body.token.length <= 4096, 'Invalid token');
+    check(typeof body.node === 'string' && /^[a-z0-9-]{0,63}$/i.test(body.node), 'Node names use letters, numbers and dashes');
+    try {
+      await asgard.connect(body);
+    } catch (error) {
+      throw new BadRequest(error.message);
+    }
+    await readAsgard();
+  }
+
+  async function disconnectAsgard() {
+    check(asgard && isAsgard(), 'This app is not running on AsgardOS');
+    try {
+      asgard.disconnect();
+    } catch (error) {
+      throw new BadRequest(error.message);
+    }
+    await readAsgard();
+  }
+
+  async function testAsgard() {
+    check(asgard && asgard.configured, 'AsgardOS is not connected');
+    await readAsgard();
+    check(!asgard.lastError, asgard.lastError || '');
+  }
+
   async function setStorage(body) {
     check(body.volume === 'all' || engine.getStats().volumes.some((item) => item.key === body.volume), 'Unknown pool');
     store.data.storageVolume = body.volume;
@@ -734,6 +772,9 @@ function createApp({ daemon, engine, store, options, history, auth, system }) {
     '/api/theme': setTheme,
     '/api/pixel': setPixel,
     '/api/storage': setStorage,
+    '/api/asgardos/connect': connectAsgard,
+    '/api/asgardos/disconnect': disconnectAsgard,
+    '/api/asgardos/test': testAsgard,
     '/api/fan-layout': setFanLayout,
     '/api/schedules': setSchedules,
     '/api/alerts': setAlerts,
@@ -781,7 +822,7 @@ function createApp({ daemon, engine, store, options, history, auth, system }) {
       if (signedIn(req)) redirect(res, '/');
       else send(res, 200, 'text/html; charset=utf-8', fs.readFileSync(path.join(publicDir, 'login.html')));
     } else if (req.method === 'GET' && url.pathname === '/api/auth') {
-      sendJson(res, 200, { setup: auth.needsSetup, resetOn: auth.resetOn });
+      sendJson(res, 200, { setup: auth.needsSetup, resetOn: auth.resetOn, platform: platform.name });
     } else if (req.method === 'POST' && url.pathname.startsWith('/api/auth/')) {
       if (req.headers['x-lianli-dashboard'] !== '1') sendJson(res, 403, { error: 'Forbidden' });
       else await authAction(req, res, url.pathname.slice('/api/auth/'.length));
@@ -930,9 +971,33 @@ function main() {
   const store = new Store(options.settingsFile);
   // The hottest AIO's coolant, for the alert and its LCD screen. 0 means no reading.
   let coolant = 0;
-  let stats = { ...readStats(options.emhttpDir), coolantMax: coolant };
+  // On AsgardOS the stats come from its API (see lib/asgardos.js), on Unraid
+  // from emhttp's files. PLATFORM=asgardos comes from the AsgardOS store.
+  const asgard = new AsgardSource({ file: env.ASGARDOS_FILE || path.join(path.dirname(options.settingsFile), 'asgardos.json') });
+  setPlatform(/^asgardos$/i.test(env.PLATFORM || '') || asgard.managed || asgard.configured ? 'AsgardOS' : 'Unraid');
+  const noStats = (error) => ({
+    available: false, error, values: { ...EMPTY_VALUES, alerts_firing: 0 }, hasTemps: false, hasArray: false, volumes: [], disks: [], arrayState: 'UNKNOWN',
+  });
+  let asgardStats = null;
+  let asgardAt = 0;
+  const readAsgard = async () => {
+    const read = asgard.configured ? await asgard.readStats() : null;
+    if (read) {
+      asgardStats = read;
+      asgardAt = Date.now();
+    } else if (!asgard.configured || Date.now() - asgardAt > ASGARD_STALE_MS) {
+      asgardStats = null;
+    }
+    collect();
+  };
+  const currentStats = () => {
+    if (!isAsgard()) return readStats(options.emhttpDir);
+    if (asgardStats) return asgardStats;
+    return noStats(asgard.configured ? asgard.lastError || 'Waiting for AsgardOS' : 'Connect AsgardOS on the System page');
+  };
+  let stats = { ...currentStats(), coolantMax: coolant };
   const collect = () => {
-    stats = { ...readStats(options.emhttpDir), coolantMax: coolant };
+    stats = { ...currentStats(), coolantMax: coolant };
     try {
       writeStats(options.statsDir, { ...selectStorage(stats, store.data.storageVolume).values, coolant_temp: coolant });
     } catch (error) {
@@ -941,6 +1006,10 @@ function main() {
   };
   collect();
   setInterval(collect, STATS_INTERVAL_MS);
+  if (isAsgard()) {
+    readAsgard();
+    setInterval(readAsgard, ASGARD_INTERVAL_MS);
+  }
 
   const system = new SystemStats();
   setInterval(() => system.sample(), STATS_INTERVAL_MS);
@@ -984,7 +1053,7 @@ function main() {
     }
   }, HISTORY_INTERVAL_MS);
 
-  createApp({ daemon, engine, store, options, history, auth, system }).listen(options.port, () => {
+  createApp({ daemon, engine, store, options, history, auth, system, asgard, readAsgard }).listen(options.port, () => {
     console.log(`lianli-extras: dashboard listening on port ${options.port}`);
   });
 }

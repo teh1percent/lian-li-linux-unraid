@@ -6,6 +6,7 @@
 const crypto = require('crypto');
 const { PRESETS, DEFAULT_LIMITS, themeColors } = require('./themes');
 const { toScreenSource } = require('./sources');
+const { platform, isAsgard } = require('./platform');
 
 const ALERT_WHITE = [255, 255, 255, 255];
 const ALERT_RED = { type: 'color', rgb: [120, 0, 0, 255] };
@@ -185,8 +186,8 @@ function buildScreens(statsDir, volumes, colors, limits, sensors = []) {
   };
 
   return [
-    drives('unraid_drives', 'Unraid: Drives', 'DRIVES', 'disk_temp_max', 'disks_active'),
-    storage('unraid_array', 'Unraid: Storage (picked on Status)', 'STORAGE', 'storage_used_pct', 'storage_free_tb'),
+    drives('unraid_drives', `${platform.name}: Drives`, 'DRIVES', 'disk_temp_max', 'disks_active'),
+    storage('unraid_array', `${platform.name}: Storage (picked on Status)`, 'STORAGE', 'storage_used_pct', 'storage_free_tb'),
     template('unraid_system', 'System: CPU', background, [
       gauge({ type: 'cpu_usage' }, 0, 100, thresholds(limits.cpuWarn, limits.cpuDanger)),
       label('title', 'CPU', 84, 36, { color: text }),
@@ -194,11 +195,11 @@ function buildScreens(statsDir, volumes, colors, limits, sensors = []) {
       label('unit', '% load', 266, 26, { color: muted }),
       value('mem', { type: 'mem_usage' }, 312, 26, { width: 180, unit: '% RAM', color: muted }),
     ]),
-    overview('unraid_overview', 'Unraid: Overview', 'UNRAID', 'disk_temp_max', 'storage_used_pct', 'storage_free_tb', 'disks_active'),
+    overview('unraid_overview', `${platform.name}: Overview`, platform.name.toUpperCase(), 'disk_temp_max', 'storage_used_pct', 'storage_free_tb', 'disks_active'),
     ...volumes.flatMap(({ name, key }) => [
-      storage(`unraid_volume_${key}`, `Unraid: Storage, ${name}`, name.toUpperCase(), `volume_${key}_used_pct`, `volume_${key}_free_tb`),
-      drives(`unraid_drives_${key}`, `Unraid: Drives, ${name}`, name.toUpperCase(), `volume_${key}_temp_max`, `volume_${key}_active`),
-      overview(`unraid_overview_${key}`, `Unraid: Overview, ${name}`, name.toUpperCase(), `volume_${key}_temp_max`, `volume_${key}_used_pct`, `volume_${key}_free_tb`, `volume_${key}_active`),
+      storage(`unraid_volume_${key}`, `${platform.name}: Storage, ${name}`, name.toUpperCase(), `volume_${key}_used_pct`, `volume_${key}_free_tb`),
+      drives(`unraid_drives_${key}`, `${platform.name}: Drives, ${name}`, name.toUpperCase(), `volume_${key}_temp_max`, `volume_${key}_active`),
+      overview(`unraid_overview_${key}`, `${platform.name}: Overview, ${name}`, name.toUpperCase(), `volume_${key}_temp_max`, `volume_${key}_used_pct`, `volume_${key}_free_tb`, `volume_${key}_active`),
     ]),
     template('unraid_memory', 'System: Memory', background, [
       gauge({ type: 'mem_usage' }, 0, 100, thresholds(limits.cpuWarn, limits.cpuDanger)),
@@ -220,27 +221,34 @@ function buildScreens(statsDir, volumes, colors, limits, sensors = []) {
 function buildAlerts(statsDir) {
   const stat = (key) => ({ type: 'command', cmd: `cat ${statsDir}/${key}` });
   return [
-    template('unraid_alert_temp', 'Unraid alert: Drive hot', ALERT_RED, [
+    template('unraid_alert_temp', `${platform.name} alert: Drive hot`, ALERT_RED, [
       label('title', 'DRIVE HOT', 112, 50),
       value('temp', stat('disk_temp_max'), 210, 130, { max: 65 }),
       label('unit', '°C', 308, 36),
     ]),
-    template('unraid_alert_disk', 'Unraid alert: Disk problem', ALERT_RED, [
+    template('unraid_alert_disk', `${platform.name} alert: Disk problem`, ALERT_RED, [
       label('title', 'DISK', 120, 62),
       label('title2', 'PROBLEM', 190, 62),
-      label('hint', 'Check Unraid', 270, 32),
+      label('hint', `Check ${platform.name}`, 270, 32),
     ]),
-    template('unraid_alert_parity', 'Unraid alert: Parity errors', ALERT_RED, [
-      label('title', 'PARITY', 112, 54),
-      value('errors', stat('parity_errors'), 210, 110, { max: 100000 }),
-      label('unit', 'errors', 300, 36),
-    ]),
-    template('unraid_alert_coolant', 'Unraid alert: Coolant hot', ALERT_RED, [
+    // AsgardOS has no parity count, so its version shows firing alerts.
+    isAsgard()
+      ? template('unraid_alert_parity', 'AsgardOS alert: Alerts firing', ALERT_RED, [
+        label('title', 'ALERTS', 112, 54),
+        value('errors', stat('alerts_firing'), 210, 110, { max: 100000 }),
+        label('unit', 'firing', 300, 36),
+      ])
+      : template('unraid_alert_parity', 'Unraid alert: Parity errors', ALERT_RED, [
+        label('title', 'PARITY', 112, 54),
+        value('errors', stat('parity_errors'), 210, 110, { max: 100000 }),
+        label('unit', 'errors', 300, 36),
+      ]),
+    template('unraid_alert_coolant', `${platform.name} alert: Coolant hot`, ALERT_RED, [
       label('title', 'COOLANT HOT', 112, 46),
       value('temp', stat('coolant_temp'), 210, 130, { max: 100 }),
       label('unit', '°C', 308, 36),
     ]),
-    template('unraid_alert_storage', 'Unraid alert: Storage full', ALERT_RED, [
+    template('unraid_alert_storage', `${platform.name} alert: Storage full`, ALERT_RED, [
       label('title', 'STORAGE', 112, 54),
       value('used', stat('volume_max_used_pct'), 210, 110),
       label('unit', '% full', 300, 36),
@@ -259,9 +267,9 @@ function screenFamilies(volumes = [], sensors = []) {
   const family = (group, name, choiceLabel, choices) => ({ group, name, choiceLabel, choices });
   const same = 'Same as Status page';
   return [
-    family('Unraid', 'Drives', 'Pool', pools({ id: 'unraid_drives', name: 'All drives' }, (key) => `unraid_drives_${key}`)),
-    family('Unraid', 'Storage', 'Pool', pools({ id: 'unraid_array', name: same }, (key) => `unraid_volume_${key}`)),
-    family('Unraid', 'Overview', 'Pool', pools({ id: 'unraid_overview', name: same }, (key) => `unraid_overview_${key}`)),
+    family(platform.name, 'Drives', 'Pool', pools({ id: 'unraid_drives', name: 'All drives' }, (key) => `unraid_drives_${key}`)),
+    family(platform.name, 'Storage', 'Pool', pools({ id: 'unraid_array', name: same }, (key) => `unraid_volume_${key}`)),
+    family(platform.name, 'Overview', 'Pool', pools({ id: 'unraid_overview', name: same }, (key) => `unraid_overview_${key}`)),
     family('System', 'CPU usage', null, [{ id: 'unraid_system', name: 'CPU usage' }]),
     family('System', 'Memory usage', null, [{ id: 'unraid_memory', name: 'Memory usage' }]),
     family('System', 'System overview', null, [{ id: 'unraid_sysinfo', name: 'System overview' }]),

@@ -21,6 +21,8 @@ const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"
 // The AIO tab only appears once an AIO is connected.
 const TABS = [['overview', 'Status'], ['fans', 'Fans'], ['aio', 'AIO'], ['lights', 'Lights'], ['screens', 'Screens'], ['auto', 'Auto'], ['system', 'System']];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// On AsgardOS the parity alert watches AsgardOS's firing alerts instead.
+const alertText = (key) => (key === 'parity' && data?.platform === 'AsgardOS' ? 'AsgardOS alerts firing' : ALERT_TEXT[key]);
 const ALERT_TEXT = { disk: 'Disk problem', parity: 'Parity errors', temp: 'Drive too hot', storage: 'Storage nearly full', coolant: 'Coolant too hot' };
 const COLOR_NAMES = { background: 'Background', text: 'Text', muted: 'Small text', track: 'Gauge track', good: 'Normal', warn: 'Warning', bad: 'Danger' };
 const spaced = (name) => name.replace(/([a-z])([A-Z])/g, '$1 $2');
@@ -127,7 +129,7 @@ function renderHealth() {
   let tone = '';
   let text = 'All good';
   if (!daemon.connected) [tone, text] = ['bad', 'Daemon offline'];
-  else if (status.alert) [tone, text] = ['bad', ALERT_TEXT[status.alert]];
+  else if (status.alert) [tone, text] = ['bad', alertText(status.alert)];
   else if (status.error) [tone, text] = ['warn', 'Needs attention'];
   else if (status.muted) [tone, text] = ['warn', 'Alerts muted'];
   element.className = `health ${tone}`;
@@ -246,7 +248,8 @@ function storageCard(stats) {
 function drivesCard(stats) {
   const groups = new Map();
   for (const disk of stats.disks) {
-    const group = disk.type === 'Cache' ? disk.name.replace(/~.*$/, '').replace(/\d+$/, '') : 'Array';
+    // AsgardOS names each drive's pool; Unraid's pool drives carry it in their name.
+    const group = disk.pool || (disk.type === 'Cache' ? disk.name.replace(/~.*$/, '').replace(/\d+$/, '') : 'Array');
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(disk);
   }
@@ -254,12 +257,12 @@ function drivesCard(stats) {
     const temps = disks.map((disk) => disk.temp).filter((temp) => temp > 0);
     const summary = temps.length ? `hottest ${Math.max(...temps)}°C` : 'asleep';
     return `<div class="pool-head"><b>${esc(name)}</b><span class="muted num">${disks.length} ${disks.length === 1 ? 'drive' : 'drives'}, ${summary}</span></div>
-    <div class="drives ${name === 'Array' ? 'named' : ''}">${disks.map((disk) => {
+    <div class="drives ${name === 'Array' || disks[0].pool ? 'named' : ''}">${disks.map((disk) => {
       const problem = disk.bad || disk.errors;
       const note = disk.bad ? 'problem' : disk.errors ? `${disk.errors} errors` : '';
       // The heading already names the pool, and full names don't fit on a phone.
       const member = disk.name.slice(name.length).replace(/^~/, '');
-      const shown = name === 'Array' ? disk.name : /^\d*$/.test(member) ? `#${member || 1}` : member;
+      const shown = name === 'Array' || disk.pool ? disk.name : /^\d*$/.test(member) ? `#${member || 1}` : member;
       return `<div class="drive ${problem ? 'problem' : ''}"><span title="${esc(disk.name)}">${esc(shown)}</span><b class="${note ? 'bad' : disk.temp ? tempClass(disk.temp) : 'muted'}">${note ? esc(note) : disk.temp ? `${disk.temp}°` : 'Zzz'}</b></div>`;
     }).join('')}</div>`;
   }).join('');
@@ -295,13 +298,15 @@ function renderOverview() {
   let html = '';
   if (!daemon.connected) html += `<div class="banner">Daemon not reachable. ${esc(daemon.error)}</div>`;
   if (status.alert) {
-    html += `<div class="banner"><span>${esc(ALERT_TEXT[status.alert])}</span><button class="btn" data-mute="24">Mute 24 hours</button></div>`;
+    html += `<div class="banner"><span>${esc(alertText(status.alert))}</span><button class="btn" data-mute="24">Mute 24 hours</button></div>`;
   } else if (status.muted) {
     html += `<div class="card notice row"><span>Alerts are muted.</span><button class="btn" data-mute="0">Unmute</button></div>`;
   }
   if (status.error) html += `<div class="card notice">Automation problem: ${esc(status.error)}</div>`;
   if (!stats.available) {
-    html += `<div class="card notice">Unraid data isn't available. Add the <b>Unraid state</b> path to the container (host <code>/var/local/emhttp</code>).<br><span class="muted">${esc(stats.error)}</span></div>`;
+    html += data.platform === 'AsgardOS'
+      ? `<div class="card notice">AsgardOS stats aren't available. Check the AsgardOS card on the System page.<br><span class="muted">${esc(stats.error)}</span></div>`
+      : `<div class="card notice">Unraid data isn't available. Add the <b>Unraid state</b> path to the container (host <code>/var/local/emhttp</code>).<br><span class="muted">${esc(stats.error)}</span></div>`;
     html += fanParts.pictures + aioStatusCard() + fanParts.list;
   } else {
     const storageName = stats.volumes.find((volume) => volume.key === stats.selectedVolume)?.name || 'Storage';
@@ -309,8 +314,9 @@ function renderOverview() {
       ${tile('temp', 'Hottest drive', stats.hasTemps ? `${values.disk_temp_max}°C` : 'Asleep', stats.hasTemps ? tempClass(values.disk_temp_max) : '', { sub: `${values.disks_active} of ${values.disks_total} drives awake`, extra: spark('temp') })}
       ${systemTiles()}
       ${tile('storage', `${storageName} used`, `${values.storage_used_pct}%`, '', { sub: `${values.storage_free_tb} TB free`, extra: meterBar(values.storage_used_pct) })}
-      ${stats.hasArray ? `${tile('parity', 'Parity errors', values.parity_errors, values.parity_errors ? 'bad' : '')}
-      ${tile('parity', 'Parity check', values.sync_pct > 0 ? `${values.sync_pct}%` : 'Idle')}` : ''}
+      ${!stats.hasArray ? '' : data.platform === 'AsgardOS' ? tile('parity', 'AsgardOS alerts', values.alerts_firing ? `${values.alerts_firing} firing` : 'None', values.alerts_firing ? 'bad' : '')
+    : `${tile('parity', 'Parity errors', values.parity_errors, values.parity_errors ? 'bad' : '')}
+      ${tile('parity', 'Parity check', values.sync_pct > 0 ? `${values.sync_pct}%` : 'Idle')}`}
     </div>`;
     html += renderHistory() + fanParts.pictures;
     html += `<div class="split"><div>${stats.volumes.length ? storageCard(stats) : ''}${aioStatusCard()}${fanParts.list}</div><div>${stats.disks.length ? drivesCard(stats) : ''}</div></div>`;
@@ -582,7 +588,7 @@ function screenVariant(device, screen) {
 }
 
 function screenOptions(device, screen) {
-  const groups = ['Unraid', 'System'].map((group) => `<optgroup label="${group}">${data.screenFamilies.filter((family) => family.group === group)
+  const groups = [data.platform, 'System'].map((group) => `<optgroup label="${group}">${data.screenFamilies.filter((family) => family.group === group)
     .map((family) => option(`template:${family.choices[0].id}`, family.name)).join('')}</optgroup>`);
   // A screen for a sensor or pool that's gone stays visible until it's changed.
   const known = screen?.kind !== 'template' || familyOf(screen.templateId) || data.designs.some((item) => item.id === screen.templateId);
@@ -628,7 +634,7 @@ function themeCard() {
     <div class="two">${limit('storageWarn', 'Storage warning %', 0, 100)}${limit('storageDanger', 'Storage danger %', 0, 100)}</div>
     <div class="two">${limit('cpuWarn', 'CPU and memory warning %', 0, 100)}${limit('cpuDanger', 'CPU and memory danger %', 0, 100)}</div>
     <div class="actions"><button class="btn primary" id="themeSave">Save colours</button></div>
-    <p class="muted">Applies to the Unraid screens. Alert screens stay red so they always stand out.</p>
+    <p class="muted">Applies to the ${esc(data.platform)} screens. Alert screens stay red so they always stand out.</p>
   </div>`;
 }
 
@@ -703,7 +709,7 @@ function renderScreens() {
     </div>`;
   }
   const preview = (item) => `<figure><img loading="lazy" alt="${esc(item.name)} preview" src="/api/preview?id=${encodeURIComponent(item.id)}"><figcaption>${esc(item.name)}</figcaption></figure>`;
-  html += `<div class="card"><div class="card-head"><h2>Unraid screens</h2></div>
+  html += `<div class="card"><div class="card-head"><h2>${esc(data.platform)} screens</h2></div>
     ${data.screenGroups.map((group) => `<details class="panel" ${panelAttrs(`gallery:${group.id}`, group.open)}><summary>${esc(group.name)}</summary><div class="gallery">${group.screens.map(preview).join('')}</div></details>`).join('')}
     <p class="muted">Previews may not show live values. Choose a screen in each LCD's Shows list. The Storage and Overview screens under All storage follow the Storage choice on the Status page.</p></div>`;
   html += catalogCard() + storageCleanupCard();
@@ -739,7 +745,7 @@ function renderAuto() {
   view.innerHTML = `<div class="card" id="alerts"><div class="card-head"><h2>Alerts on the screens</h2></div>
       ${toggle('id="aOn"', 'Take over all screens when something is wrong', alerts.enabled)}
       ${toggle('id="aDisk"', 'Disabled disks or read errors', alerts.diskProblem)}
-      ${data.stats.hasArray ? toggle('id="aParity"', 'Parity errors', alerts.parityErrors) : `<input type="checkbox" id="aParity" hidden ${alerts.parityErrors ? 'checked' : ''}>`}
+      ${data.stats.hasArray ? toggle('id="aParity"', data.platform === 'AsgardOS' ? 'AsgardOS alerts firing' : 'Parity errors', alerts.parityErrors) : `<input type="checkbox" id="aParity" hidden ${alerts.parityErrors ? 'checked' : ''}>`}
       ${toggle('id="aStorage"', 'Any pool nearly full', alerts.storageFull)}
       ${aioDevices().length ? toggle('id="aCoolant"', 'AIO coolant too hot', alerts.coolantHot) : ''}
       <div class="two">
@@ -829,7 +835,7 @@ function renderSystem() {
   html += `<div class="card"><div class="card-head"><h2>Backup</h2></div><p class="muted" style="margin:0 0 12px">Downloads the fan, lighting and screen settings plus this dashboard's settings as a JSON file.</p>
     <a class="btn" href="/api/export" download>Download settings</a></div>`;
   html += backupsCard();
-  html += `</div><div>${healthCard()}${passwordCard()}${diagnosticsCard()}${updateCard()}${aboutCard()}</div></div>`;
+  html += `</div><div>${asgardCard()}${healthCard()}${passwordCard()}${diagnosticsCard()}${updateCard()}${aboutCard()}</div></div>`;
   view.innerHTML = html;
 }
 
@@ -873,6 +879,7 @@ async function refresh(force = false) {
     const response = await fetch('/api/state');
     if (!response.ok) throw new Error(`Status ${response.status}`);
     data = await response.json();
+    document.documentElement.dataset.platform = data.platform;
     if (tab === 'overview') await loadHistory();
     renderHealth();
     if (shownTabs !== String(aioDevices().length > 0 || tab === 'aio')) renderTabs();
