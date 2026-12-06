@@ -109,13 +109,15 @@ The last few are under **Show more settings** in the container's settings.
 
 The same image runs on [AsgardOS](https://asgardos.io) as an app. There it reads drive temperatures, pool usage and pool health from AsgardOS's API instead of Unraid's files, and the screens and alerts say AsgardOS instead of Unraid. The "Parity errors" alert becomes "AsgardOS alerts firing", which watches the Realm's firing alerts. It only reads what AsgardOS already collected, so sleeping drives stay asleep.
 
-- **From the AsgardOS App Store**, with "Let this app read this Realm's stats" ticked, AsgardOS makes a view-only API token for the app and sets the connection up. Nothing else to do.
-- **By hand**, set `PLATFORM=asgardos` on the container. Then open the dashboard's **System** page and fill in the AsgardOS card: the node's address (`https://<node>:8443`), a view-only API token (AsgardOS **Access › API tokens**, role Viewer) and, optionally, the node the fans are in. The first connection trusts the Realm certificate the address sends. Compare its fingerprint with the one in AsgardOS.
+1. In AsgardOS, open **Apps › Store › Sources**, add a source with this repository's address (`https://github.com/teh1percent/lian-li-linux-unraid`, format AsgardOS index), then install **Lian Li Linux** on the node your Lian Li USB devices are plugged into. Allow privileged mode and the system Docker Engine when asked. (`asgard-index.yaml` and `asgardos/compose.yaml` are what the store reads.)
+2. Open the dashboard, create your password, and go to the **System** page. Fill in the AsgardOS card: the node's address (`https://<node>:8443`), a view-only API token (AsgardOS **Access › API tokens**, role Viewer) and, optionally, the node the fans are in. The first connection trusts the Realm certificate the address sends. Compare its fingerprint with the one in AsgardOS.
+
+A later AsgardOS version can set the connection up itself: it then passes the variables below and the System page shows the connection as made by AsgardOS. API tokens expire (at most a year), so a pasted token needs replacing before then.
 
 | Variable | What it's for |
 |---|---|
 | `PLATFORM` | `asgardos` to use AsgardOS names and the AsgardOS card. |
-| `ASGARDOS_URL`, `ASGARDOS_TOKEN`, `ASGARDOS_CA`, `ASGARDOS_NODE` | Set by AsgardOS when it sets up the connection: address, view-only token, Realm CA certificate (PEM) and node. When they're set, the System page can't change them. |
+| `ASGARDOS_URL`, `ASGARDOS_TOKEN`, `ASGARDOS_CA`, `ASGARDOS_NODE` | For AsgardOS to set the connection up: address, view-only token, Realm CA certificate (PEM) and node. When they're set, the System page can't change them. |
 
 The token is kept in `extras/asgardos.json` in AppData, readable only by the app, and isn't part of the settings download.
 

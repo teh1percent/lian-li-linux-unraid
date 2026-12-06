@@ -1,0 +1,11 @@
+# AsgardOS App Store index. In AsgardOS, add this repository as an App Store
+# source (format "AsgardOS index") to install the app from the web UI.
+apps:
+  - id: lian-li-linux
+    title: Lian Li Linux
+    description: Control Lian Li fans, lights, AIOs and LCD screens, and show the node's drive temperatures and pools on them. Not affiliated with Lian Li.
+    icon: https://raw.githubusercontent.com/teh1percent/lian-li-linux-unraid/main/icon.png
+    categories: [Utilities]
+    compose: asgardos/compose.yaml
+    webPort: 6090
+    project: https://github.com/teh1percent/lian-li-linux-unraid
