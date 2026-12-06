@@ -231,18 +231,12 @@ function buildAlerts(statsDir) {
       label('title2', 'PROBLEM', 190, 62),
       label('hint', `Check ${platform.name}`, 270, 32),
     ]),
-    // AsgardOS has no parity count, so its version shows firing alerts.
-    isAsgard()
-      ? template('unraid_alert_parity', 'AsgardOS alert: Alerts firing', ALERT_RED, [
-        label('title', 'ALERTS', 112, 54),
-        value('errors', stat('alerts_firing'), 210, 110, { max: 100000 }),
-        label('unit', 'firing', 300, 36),
-      ])
-      : template('unraid_alert_parity', 'Unraid alert: Parity errors', ALERT_RED, [
-        label('title', 'PARITY', 112, 54),
-        value('errors', stat('parity_errors'), 210, 110, { max: 100000 }),
-        label('unit', 'errors', 300, 36),
-      ]),
+    // On AsgardOS the parity slot holds its firing alerts.
+    template('unraid_alert_parity', isAsgard() ? 'AsgardOS alert: Alerts firing' : 'Unraid alert: Parity errors', ALERT_RED, [
+      label('title', isAsgard() ? 'ALERTS' : 'PARITY', 112, 54),
+      value('errors', stat('parity_errors'), 210, 110, { max: 100000 }),
+      label('unit', isAsgard() ? 'firing' : 'errors', 300, 36),
+    ]),
     template('unraid_alert_coolant', `${platform.name} alert: Coolant hot`, ALERT_RED, [
       label('title', 'COOLANT HOT', 112, 46),
       value('temp', stat('coolant_temp'), 210, 130, { max: 100 }),

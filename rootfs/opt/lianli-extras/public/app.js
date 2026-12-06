@@ -314,7 +314,7 @@ function renderOverview() {
       ${tile('temp', 'Hottest drive', stats.hasTemps ? `${values.disk_temp_max}°C` : 'Asleep', stats.hasTemps ? tempClass(values.disk_temp_max) : '', { sub: `${values.disks_active} of ${values.disks_total} drives awake`, extra: spark('temp') })}
       ${systemTiles()}
       ${tile('storage', `${storageName} used`, `${values.storage_used_pct}%`, '', { sub: `${values.storage_free_tb} TB free`, extra: meterBar(values.storage_used_pct) })}
-      ${!stats.hasArray ? '' : data.platform === 'AsgardOS' ? tile('parity', 'AsgardOS alerts', values.alerts_firing ? `${values.alerts_firing} firing` : 'None', values.alerts_firing ? 'bad' : '')
+      ${!stats.hasArray ? '' : data.platform === 'AsgardOS' ? tile('parity', 'AsgardOS alerts', values.parity_errors ? `${values.parity_errors} firing` : 'None', values.parity_errors ? 'bad' : '')
     : `${tile('parity', 'Parity errors', values.parity_errors, values.parity_errors ? 'bad' : '')}
       ${tile('parity', 'Parity check', values.sync_pct > 0 ? `${values.sync_pct}%` : 'Idle')}`}
     </div>`;
@@ -745,7 +745,7 @@ function renderAuto() {
   view.innerHTML = `<div class="card" id="alerts"><div class="card-head"><h2>Alerts on the screens</h2></div>
       ${toggle('id="aOn"', 'Take over all screens when something is wrong', alerts.enabled)}
       ${toggle('id="aDisk"', 'Disabled disks or read errors', alerts.diskProblem)}
-      ${data.stats.hasArray ? toggle('id="aParity"', data.platform === 'AsgardOS' ? 'AsgardOS alerts firing' : 'Parity errors', alerts.parityErrors) : `<input type="checkbox" id="aParity" hidden ${alerts.parityErrors ? 'checked' : ''}>`}
+      ${data.stats.hasArray ? toggle('id="aParity"', alertText('parity'), alerts.parityErrors) : `<input type="checkbox" id="aParity" hidden ${alerts.parityErrors ? 'checked' : ''}>`}
       ${toggle('id="aStorage"', 'Any pool nearly full', alerts.storageFull)}
       ${aioDevices().length ? toggle('id="aCoolant"', 'AIO coolant too hot', alerts.coolantHot) : ''}
       <div class="two">

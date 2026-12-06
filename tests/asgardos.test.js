@@ -62,7 +62,7 @@ test('AsgardOS stats cover one node: pools, temperatures, sleeping and bad drive
   assert.strictEqual(values.disks_active, 3, 'the sleeping drive is not counted as awake');
   assert.strictEqual(values.disks_total, 4, 'only drives in a pool count');
   assert.strictEqual(values.disks_bad, 1);
-  assert.strictEqual(values.alerts_firing, 4, 'warning and critical, not acked or silenced, about this node');
+  assert.strictEqual(values.parity_errors, 4, 'warning and critical, not acked or silenced, about this node');
   assert.strictEqual(values.parity_errors, 4);
   assert.strictEqual(values.volume_endgame_temp_max, 41);
   assert.strictEqual(values.volume_media_free_tb, 5);
@@ -75,7 +75,7 @@ test('every node is used when none is set, and an unhealthy pool counts as a pro
   assert.ok(stats.volumes.some((volume) => volume.key === 'asg-compute1_fast' && !volume.healthy));
   assert.strictEqual(stats.values.disks_bad, 2);
   assert.strictEqual(stats.values.disk_temp_max, 60);
-  assert.strictEqual(stats.values.alerts_firing, 5);
+  assert.strictEqual(stats.values.parity_errors, 5);
   // Drives are grouped under the same node-and-pool names as the pools.
   assert.ok(stats.disks.some((disk) => disk.pool === 'asg-compute1 fast'));
   assert.ok(stats.disks.some((disk) => disk.pool === 'asg-storage endgame'));
@@ -132,7 +132,7 @@ test('connecting from the System page pins the Realm CA and saves the token priv
   assert.strictEqual(view.url, 'https://10.0.0.5:8443');
   assert.ok(!JSON.stringify(view).includes('secret'), 'the token never goes to the browser');
   const stats = await source.readStats();
-  assert.strictEqual(stats.values.alerts_firing, 1);
+  assert.strictEqual(stats.values.parity_errors, 1);
   assert.ok(source.view().lastRead);
 
   // A new process loads it again; saving without a token keeps the old one.

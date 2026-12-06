@@ -19,10 +19,7 @@ const REQUEST_TIMEOUT_MS = 5000;
 const MAX_RESPONSE = 16 * 1024 * 1024;
 const HEALTHY_POOL = new Set(['ONLINE']);
 
-const round = (value, places = 1) => Math.round(value * 10 ** places) / 10 ** places;
-const usedPct = ({ size, free }) => (size > 0 ? ((size - free) / size) * 100 : 0);
-// Names become file names in sensor commands, which the daemon runs as shell.
-const volumeKey = (name) => String(name).toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+const { round, usedPct, volumeKey } = require('./unraid');
 
 // A drive's temperature, or 0 when it is asleep or has no reading.
 function diskTemp(disk) {
@@ -84,8 +81,8 @@ function firingAlerts(alertsView, nodeName, now = Date.now()) {
 }
 
 function computeAsgardStats(storageNodes, alertsView, nodeName, now = Date.now()) {
-  const all = (storageNodes || []).map((node) => ({ ...node, disks: (node.disks || []).map((disk) => ({ ...disk })) }));
-  const nodes = all.filter((node) => !nodeName || node.node === nodeName);
+  const nodes = (storageNodes || []).filter((node) => !nodeName || node.node === nodeName)
+    .map((node) => ({ ...node, disks: (node.disks || []).map((disk) => ({ ...disk })) }));
   if (nodeName && nodes[0]?.alive === false) throw new Error(`${nodeName} isn't reporting to AsgardOS right now`);
   const volumes = volumesOf(nodes, !nodeName);
   // Drives that belong to a pool, like Unraid's array and pool drives.
@@ -111,9 +108,8 @@ function computeAsgardStats(storageNodes, alertsView, nodeName, now = Date.now()
       array_used_pct: round(usedPct(total)),
       array_free_tb: round(total.free / BYTES_PER_TB),
       cache_used_pct: 0,
-      // AsgardOS has no single parity count: its alert screen shows firing alerts.
+      // AsgardOS has no parity count: this slot holds its firing alerts.
       parity_errors: firing,
-      alerts_firing: firing,
       sync_pct: 0,
       array_started: volumes.length ? 1 : 0,
       ...Object.fromEntries(volumes.flatMap((volume) => [
@@ -173,14 +169,13 @@ class AsgardSource {
     this.request = request;
     const managed = env.ASGARDOS_URL && env.ASGARDOS_TOKEN;
     this.managed = Boolean(managed);
-    this.config = managed
+    const config = managed
       ? { url: cleanUrl(env.ASGARDOS_URL), token: env.ASGARDOS_TOKEN.trim(), ca: (env.ASGARDOS_CA || '').trim(), node: (env.ASGARDOS_NODE || '').trim() }
       : this.load();
-    this.lastRead = null;
-    this.lastError = null;
     // Bumped on every connect and disconnect, so a read that started before
     // one can't put the old Realm's stats back.
     this.generation = 0;
+    this.reset(config);
   }
 
   load() {
@@ -198,13 +193,13 @@ class AsgardSource {
 
   // What the System page shows. Never includes the token itself.
   view() {
-    const { url, ca, node } = this.config;
+    const { url, node } = this.config;
     return {
       configured: this.configured,
       managed: this.managed,
       url,
       node: node || null,
-      caFingerprint: ca ? fingerprint(ca) : null,
+      caFingerprint: this.caFingerprint,
       lastRead: this.lastRead,
       error: this.lastError || this.setupProblem(),
     };
@@ -221,23 +216,21 @@ class AsgardSource {
     return this.request(new URL(pathname, config.url), { token: config.token, ca: config.ca });
   }
 
-  async read() {
-    if (!this.configured) throw new Error('AsgardOS is not connected');
+  async read(config = this.config) {
     const [nodes, alertsView] = await Promise.all([
-      this.get('/api/v1/storage/nodes'),
-      this.get('/api/v1/alerts').catch(() => null),
+      this.get('/api/v1/storage/nodes', config),
+      this.get('/api/v1/alerts', config).catch(() => null),
     ]);
     if (!Array.isArray(nodes)) throw new Error('AsgardOS sent an unexpected storage list');
-    if (this.config.node && !nodes.some((node) => node.node === this.config.node)) {
-      throw new Error(`AsgardOS has no node called ${this.config.node}`);
-    }
-    return computeAsgardStats(nodes, alertsView, this.config.node);
+    if (config.node && !nodes.some((node) => node.node === config.node)) throw new Error(`AsgardOS has no node called ${config.node}`);
+    return computeAsgardStats(nodes, alertsView, config.node);
   }
 
   // The stats, or null when the read failed or the connection changed meanwhile.
   async readStats() {
     const generation = this.generation;
     try {
+      if (!this.configured) throw new Error('AsgardOS is not connected');
       const stats = await this.read();
       if (generation !== this.generation) return null;
       this.lastRead = new Date().toISOString();
@@ -260,7 +253,7 @@ class AsgardSource {
 
   // Saves a connection from the System page after checking it works.
   async connect({ url, token, node }) {
-    if (this.managed) throw new Error('AsgardOS set up this connection. Change it in AsgardOS instead.');
+    this.refuseManaged();
     const origin = cleanUrl(url);
     if (!origin) throw new Error('Use the AsgardOS address that starts with https://');
     const ca = await this.fetchCa(origin);
@@ -273,27 +266,32 @@ class AsgardSource {
         ? 'The Realm certificate changed. Paste the token again to trust the new one.'
         : 'Paste a view-only API token from AsgardOS');
     }
-    const nodes = await this.get('/api/v1/storage/nodes', next);
-    if (!Array.isArray(nodes)) throw new Error('AsgardOS sent an unexpected storage list');
-    if (next.node && !nodes.some((item) => item.node === next.node)) throw new Error(`AsgardOS has no node called ${next.node}`);
-    this.config = next;
-    this.generation += 1;
-    this.lastRead = null;
-    this.lastError = null;
+    await this.read(next);
+    this.reset(next);
     this.save();
   }
 
   disconnect() {
-    if (this.managed) throw new Error('AsgardOS set up this connection. Remove it in AsgardOS instead.');
-    this.config = { url: null, token: '', ca: '', node: '' };
-    this.generation += 1;
-    this.lastRead = null;
-    this.lastError = null;
+    this.refuseManaged();
+    this.reset({ url: null, token: '', ca: '', node: '' });
     try {
       fs.rmSync(this.file, { force: true });
     } catch {
       // Nothing saved.
     }
+  }
+
+  refuseManaged() {
+    if (this.managed) throw new Error('AsgardOS set up this connection. Change it in AsgardOS instead.');
+  }
+
+  // A new connection: bumps the generation so a read of the old one is dropped.
+  reset(config) {
+    this.config = config;
+    this.caFingerprint = config.ca ? fingerprint(config.ca) : null;
+    this.generation += 1;
+    this.lastRead = null;
+    this.lastError = null;
   }
 
   save() {

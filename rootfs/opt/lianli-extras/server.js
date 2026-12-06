@@ -28,7 +28,7 @@ const http = require('http');
 const path = require('path');
 
 const { Auth, SESSION_MS } = require('./lib/auth');
-const { BadRequest, check, isInt } = require('./lib/check');
+const { BadRequest, check, isInt, isText } = require('./lib/check');
 const { DaemonClient } = require('./lib/daemon');
 const { Engine, Store, mediaType, findEntry, ALERT_TEMPLATES } = require('./lib/engine');
 const { createFans, MIN_FAN_PERCENT } = require('./lib/fans');
@@ -39,7 +39,7 @@ const { createMaintenance } = require('./lib/maintenance');
 const { createScreens } = require('./lib/screens');
 const { buildTemplates, screenFamilies, screenGroups } = require('./lib/templates');
 const { COLOR_KEYS, PRESETS, DEFAULT_LIMITS, isColor, validColors, pickColors, validLimits, themeExists, themeColors } = require('./lib/themes');
-const { readStats, selectStorage, writeStats, EMPTY_VALUES } = require('./lib/unraid');
+const { readStats, emptyStats, selectStorage, writeStats } = require('./lib/unraid');
 const { AsgardSource } = require('./lib/asgardos');
 const { platform, setPlatform, isAsgard } = require('./lib/platform');
 
@@ -605,8 +605,8 @@ function createApp({ daemon, engine, store, options, history, auth, system, asga
   // (address, token), so they come back as plain messages.
   async function connectAsgard(body) {
     check(asgard && isAsgard(), 'This app is not running on AsgardOS');
-    check(typeof body.url === 'string' && body.url.length <= 300, 'Enter the AsgardOS address');
-    check(typeof body.token === 'string' && body.token.length <= 4096, 'Invalid token');
+    check(isText(body.url, 300), 'Enter the AsgardOS address');
+    check(isText(body.token), 'Invalid token');
     check(typeof body.node === 'string' && /^[a-z0-9-]{0,63}$/i.test(body.node), 'Node names use letters, numbers and dashes');
     try {
       await asgard.connect(body);
@@ -975,25 +975,27 @@ function main() {
   // from emhttp's files. PLATFORM=asgardos comes from the AsgardOS store.
   const asgard = new AsgardSource({ file: env.ASGARDOS_FILE || path.join(path.dirname(options.settingsFile), 'asgardos.json') });
   setPlatform(/^asgardos$/i.test(env.PLATFORM || '') || asgard.managed ? 'AsgardOS' : 'Unraid');
-  const noStats = (error) => ({
-    available: false, error, values: { ...EMPTY_VALUES, alerts_firing: 0 }, hasTemps: false, hasArray: false, volumes: [], disks: [], arrayState: 'UNKNOWN',
-  });
   let asgardStats = null;
   let asgardAt = 0;
-  const readAsgard = async () => {
-    const read = asgard.configured ? await asgard.readStats() : null;
-    if (read) {
-      asgardStats = read;
-      asgardAt = Date.now();
-    } else if (!asgard.configured || Date.now() - asgardAt > ASGARD_STALE_MS) {
-      asgardStats = null;
-    }
-    collect();
+  let reading = null;
+  // One read at a time: the timer, Test and Connect share a read in flight.
+  const readAsgard = () => {
+    reading ||= (async () => {
+      const read = asgard.configured ? await asgard.readStats() : null;
+      if (read) {
+        asgardStats = read;
+        asgardAt = Date.now();
+      } else if (!asgard.configured || Date.now() - asgardAt > ASGARD_STALE_MS) {
+        asgardStats = null;
+      }
+      collect();
+    })().finally(() => { reading = null; });
+    return reading;
   };
   const currentStats = () => {
     if (!isAsgard()) return readStats(options.emhttpDir);
     if (asgardStats) return asgardStats;
-    return noStats(asgard.configured ? asgard.lastError || 'Waiting for AsgardOS' : 'Connect AsgardOS on the System page');
+    return emptyStats(asgard.configured ? asgard.lastError || 'Waiting for AsgardOS' : 'Connect AsgardOS on the System page');
   };
   let stats = { ...currentStats(), coolantMax: coolant };
   const collect = () => {

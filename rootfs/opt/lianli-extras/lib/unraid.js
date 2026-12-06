@@ -159,17 +159,13 @@ function readStats(emhttpDir) {
     const vars = fs.readFileSync(path.join(emhttpDir, 'var.ini'), 'utf8');
     return { available: true, error: null, ...computeStats(disks, vars) };
   } catch (error) {
-    return {
-      available: false,
-      error: `Cannot read Unraid state in ${emhttpDir}: ${error.code || error.message}`,
-      values: { ...EMPTY_VALUES },
-      hasTemps: false,
-      hasArray: false,
-      volumes: [],
-      disks: [],
-      arrayState: 'UNKNOWN',
-    };
+    return emptyStats(`Cannot read Unraid state in ${emhttpDir}: ${error.code || error.message}`);
   }
+}
+
+// Stats with nothing in them, and why.
+function emptyStats(error) {
+  return { available: false, error, values: { ...EMPTY_VALUES }, hasTemps: false, hasArray: false, volumes: [], disks: [], arrayState: 'UNKNOWN' };
 }
 
 // Points the storage values at one pool. A pool that no longer exists falls
@@ -193,4 +189,4 @@ function writeStats(statsDir, values) {
   }
 }
 
-module.exports = { parseIni, computeStats, readStats, selectStorage, writeStats, EMPTY_VALUES };
+module.exports = { parseIni, computeStats, readStats, emptyStats, selectStorage, writeStats, round, usedPct, volumeKey, EMPTY_VALUES };
