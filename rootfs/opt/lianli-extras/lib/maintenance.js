@@ -6,6 +6,7 @@ const fs = require('fs');
 
 const { check, isInt, isText } = require('./check');
 const { isColor } = require('./themes');
+const { isAsgard } = require('./platform');
 
 const LOG_TAIL_BYTES = 1024 * 1024;
 const LOG_LINES = 100;
@@ -142,7 +143,7 @@ function createMaintenance({ daemon, engine, options, fetchJson = defaultFetch }
     return {
       format_version: 1,
       checked_at_unix_ms: engine.now().getTime(),
-      installation_context: 'unraid_docker',
+      installation_context: isAsgard() ? 'asgardos_docker' : 'unraid_docker',
       daemon_context: report.context ?? null,
       daemon: { version: info.version, protocol_version: info.protocol_version, mode: info.mode, pid: info.pid },
       services: null,

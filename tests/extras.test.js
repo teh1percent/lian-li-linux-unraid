@@ -813,7 +813,7 @@ test('everything but the sign-in page is locked, even before a password exists',
     assert.strictEqual((await fetch(`${url}/app.js`)).status, 401);
     assert.strictEqual((await fetch(`${url}/api/state`)).status, 401);
     assert.strictEqual((await post('/api/storage', { volume: 'all' })).status, 401);
-    assert.deepStrictEqual(await (await fetch(`${url}/api/auth`)).json(), { setup: true, resetOn: false });
+    assert.deepStrictEqual(await (await fetch(`${url}/api/auth`)).json(), { setup: true, resetOn: false, platform: 'Unraid' });
 
     const noHeader = await fetch(`${url}/api/auth/setup`, { method: 'POST', body: JSON.stringify({ password: 'long enough' }) });
     assert.strictEqual(noHeader.status, 403, 'another website cannot claim the password');

@@ -1,0 +1,19 @@
+# Lian Li Linux on AsgardOS. Install it on the node the Lian Li USB devices
+# are plugged into, with the system Docker Engine: the daemon needs raw USB
+# and HID access, which rootless Docker can't give.
+services:
+  lian-li-linux:
+    image: ghcr.io/teh1percent/lian-li-linux-unraid:latest
+    privileged: true
+    restart: unless-stopped
+    ports:
+      - "6090:6090"
+    environment:
+      PLATFORM: asgardos
+      PUID: "99"
+      PGID: "100"
+      LOG_LEVEL: info
+      RESET_PASSWORD: "no"
+    volumes:
+      - ./data:/var/lib/lianli
+      - ./media:/media/lianli:ro

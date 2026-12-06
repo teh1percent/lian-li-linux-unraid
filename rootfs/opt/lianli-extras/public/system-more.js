@@ -63,6 +63,28 @@ function backupsCard() {
   </div>`;
 }
 
+// Where drive temperatures and pool stats come from on AsgardOS.
+function asgardCard() {
+  const link = data.asgardos;
+  if (data.platform !== 'AsgardOS' || !link) return '';
+  const state = !link.configured ? ['', 'Not connected'] : link.error ? ['bad', 'Problem'] : link.lastRead ? ['good', 'Connected'] : ['', 'Connecting'];
+  const row = (label, value) => `<div class="row"><span>${label}</span><span class="num">${value}</span></div>`;
+  const pools = (data.stats?.volumes || []).map((pool) => `<tr><td><b>${esc(pool.name)}</b></td><td>${esc(pool.kind || '')}</td><td>${pool.usedPct}%</td><td>${pool.drives ?? ''}</td><td>${pool.hottest ? `${pool.hottest}°` : (pool.drives ? 'Zzz' : '')}</td></tr>`).join('');
+  const form = link.managed ? '' : `<label>AsgardOS address<input id="asgardUrl" type="url" placeholder="https://10.0.0.5:8443" value="${esc(link.url || '')}" maxlength="300"></label>
+    <label>View-only API token<input id="asgardToken" type="password" autocomplete="off" placeholder="${link.configured ? 'Leave empty to keep the saved token' : 'From AsgardOS: Access, API tokens, role Viewer'}" maxlength="4096"></label>
+    <label>Node (optional)<input id="asgardNode" type="text" placeholder="Every node" value="${esc(link.node || '')}" maxlength="63"></label>
+    <p class="muted">The first connection trusts the Realm certificate the address sends. Compare its fingerprint with the one on AsgardOS's Access page.</p>
+    <div class="actions"><button class="btn primary" id="asgardConnect">${link.configured ? 'Save' : 'Connect'}</button>${link.configured ? '<button class="btn" id="asgardDisconnect">Disconnect</button>' : ''}</div>`;
+  return `<div class="card" id="asgardos"><div class="card-head"><h2>AsgardOS <span class="${state[0]}" style="font-size:13px">${state[1]}</span></h2>${link.configured ? '<button class="btn" id="asgardTest">Test</button>' : ''}</div>
+    ${link.configured ? `${row('Address', esc(link.url))}${row('Node', esc(link.node || 'Every node'))}${row('Last read', link.lastRead ? new Date(link.lastRead).toLocaleTimeString() : 'Not yet')}
+      ${row('Token', link.managed ? 'View-only, made by AsgardOS for this app' : 'Pasted here')}
+      <p class="muted" style="margin:8px 0 0;overflow-wrap:anywhere">Realm certificate ${esc(link.caFingerprint || '')}</p>` : ''}
+    ${link.error ? `<p class="bad">${esc(link.error)}</p>` : ''}
+    ${pools ? `<table class="table"><thead><tr><th>Pool</th><th>Kind</th><th>Used</th><th>Drives</th><th>Hottest</th></tr></thead><tbody>${pools}</tbody></table><p class="muted">Each pool gets its own Drives, Storage and Overview screens on the Screens page.</p>` : ''}
+    ${link.managed ? '<p class="muted">AsgardOS set up this connection when it installed the app. Change it in AsgardOS.</p>' : form}
+  </div>`;
+}
+
 function passwordCard() {
   return `<div class="card"><div class="card-head"><h2>Password</h2><button class="btn link" id="signOut">Sign out</button></div>
     ${data.passwordResetOn ? '<p class="warn">Reset dashboard password is still set to yes in the container settings. Set it back to no, so it works next time you need it.</p>' : ''}
@@ -94,7 +116,7 @@ function aboutCard() {
   return `<div class="card" id="about"><div class="card-head"><h2>About</h2></div>
     <div class="row"><span>Lian Li Linux version</span><span class="num">${esc(data.daemon?.version || 'Not connected')}</span></div>
     <p class="muted" style="margin:10px 0 0">Built on ${link('https://github.com/sgtaziz/lian-li-linux', 'Lian Li Linux')} by ${link('https://github.com/sgtaziz', 'sgtaziz')}, who wrote the software that controls the hardware. MIT License, copyright 2026 sgtaziz.</p>
-    <p class="muted" style="margin:10px 0 0">Unraid package and dashboard by ${link('https://github.com/teh1percent/lian-li-linux-unraid', 'teh1percent')}. Not affiliated with Lian Li Industrial Co., Ltd.</p>
+    <p class="muted" style="margin:10px 0 0">Unraid and AsgardOS package and dashboard by ${link('https://github.com/teh1percent/lian-li-linux-unraid', 'teh1percent')}. Not affiliated with Lian Li Industrial Co., Ltd.</p>
   </div>`;
 }
 
@@ -174,6 +196,19 @@ view.addEventListener('click', async (event) => {
       await loadBackups();
       toast('Deleted');
       renderSystem();
+    } else if (target.id === 'asgardConnect') {
+      const value = (id) => document.getElementById(id).value;
+      target.disabled = true;
+      await post('/api/asgardos/connect', { url: value('asgardUrl'), token: value('asgardToken'), node: value('asgardNode') });
+      toast('Connected to AsgardOS');
+      await refresh(true);
+    } else if (target.id === 'asgardDisconnect') {
+      if (window.confirm('Disconnect from AsgardOS? Drive and pool screens show 0 until it is connected again.')) act('/api/asgardos/disconnect', {}, 'Disconnected');
+    } else if (target.id === 'asgardTest') {
+      target.disabled = true;
+      await post('/api/asgardos/test', {});
+      toast('AsgardOS answered');
+      await refresh(true);
     } else if (target.id === 'updateCheck') {
       target.disabled = true;
       const response = await fetch('/api/update');
