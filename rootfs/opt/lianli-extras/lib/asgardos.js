@@ -41,58 +41,61 @@ const hottest = (disks) => Math.max(0, ...disks.map(diskTemp));
 
 // The pools on the chosen node (every node when none is set): ZFS pools, bulk
 // arrays and the node's built-in local storage, each with its member drives.
-function volumesOf(nodes) {
+// With one node chosen, names are the pool names; across the whole Realm they
+// always carry the node, so screen ids don't change when a node joins.
+function volumesOf(nodes, prefixed) {
   const volumes = [];
   for (const node of nodes) {
-    const disks = node.disks || [];
-    const label = (name) => (nodes.length > 1 ? `${node.node} ${name}` : name);
+    // A node that stopped reporting has old readings: leave its drives out.
+    const disks = node.alive === false ? [] : node.disks || [];
+    const label = (name) => (prefixed ? `${node.node} ${name}` : name);
+    const add = (name, kind, size, free, healthy, members) => {
+      for (const disk of members) disk.poolLabel = disk.poolLabel || label(name);
+      volumes.push({ name: label(name), kind, size, free, healthy, members });
+    };
     for (const pool of node.zpools || []) {
-      volumes.push({
-        name: label(pool.name),
-        kind: 'ZFS',
-        size: pool.sizeBytes || 0,
-        free: pool.freeBytes || 0,
-        healthy: HEALTHY_POOL.has(pool.health),
-        members: disks.filter((disk) => disk.zpool === pool.name),
-      });
+      add(pool.name, 'ZFS', pool.sizeBytes || 0, pool.freeBytes || 0, HEALTHY_POOL.has(pool.health), disks.filter((disk) => disk.zpool === pool.name));
     }
     for (const bulk of node.bulk || []) {
       const ids = new Set((bulk.drives || []).map((drive) => drive.disk));
-      volumes.push({
-        name: label(bulk.name),
-        kind: 'Bulk',
-        size: bulk.sizeBytes || 0,
-        free: bulk.freeBytes || 0,
-        healthy: !bulk.error && (bulk.drives || []).every((drive) => !drive.problem && drive.mounted),
-        members: disks.filter((disk) => disk.bulk === bulk.name || ids.has(disk.id)),
-      });
+      const healthy = !bulk.error && (bulk.drives || []).every((drive) => !drive.problem && drive.mounted);
+      add(bulk.name, 'Bulk', bulk.sizeBytes || 0, bulk.freeBytes || 0, healthy, disks.filter((disk) => disk.bulk === bulk.name || ids.has(disk.id)));
     }
-    if (node.local?.sizeBytes) {
-      volumes.push({
-        name: label('local'),
-        kind: 'Boot disk',
-        size: node.local.sizeBytes,
-        free: node.local.freeBytes || 0,
-        healthy: true,
-        members: [],
-      });
-    }
+    if (node.local?.sizeBytes) add('local', 'Boot disk', node.local.sizeBytes, node.local.freeBytes || 0, true, []);
   }
-  return volumes.filter((volume) => volume.size > 0);
+  // A ZFS pool and a bulk array may share a name: the second gets its kind added.
+  const seen = new Set();
+  return volumes.filter((volume) => volume.size > 0).map((volume) => {
+    let { name } = volume;
+    if (seen.has(volumeKey(name))) name = `${name} ${volume.kind.toLowerCase()}`;
+    seen.add(volumeKey(name));
+    return { ...volume, name };
+  });
 }
 
-function computeAsgardStats(storageNodes, alertsView, nodeName) {
-  const nodes = (storageNodes || []).filter((node) => !nodeName || node.node === nodeName);
-  const volumes = volumesOf(nodes);
+// Firing warning and critical alerts nobody acknowledged or silenced, about
+// the chosen node (subjects start with the node's name) or the whole Realm.
+function firingAlerts(alertsView, nodeName, now = Date.now()) {
+  return (alertsView?.active || []).filter((alert) => alert.state === 'firing'
+    && (alert.severity === 'warning' || alert.severity === 'critical')
+    && !alert.ackedBy
+    && !(alert.silencedUntil && Date.parse(alert.silencedUntil) > now)
+    && (!nodeName || alert.subject === nodeName || String(alert.subject || '').startsWith(`${nodeName}/`))).length;
+}
+
+function computeAsgardStats(storageNodes, alertsView, nodeName, now = Date.now()) {
+  const all = (storageNodes || []).map((node) => ({ ...node, disks: (node.disks || []).map((disk) => ({ ...disk })) }));
+  const nodes = all.filter((node) => !nodeName || node.node === nodeName);
+  if (nodeName && nodes[0]?.alive === false) throw new Error(`${nodeName} isn't reporting to AsgardOS right now`);
+  const volumes = volumesOf(nodes, !nodeName);
   // Drives that belong to a pool, like Unraid's array and pool drives.
   const pooled = new Set(volumes.flatMap((volume) => volume.members));
-  const disks = pooled.size ? [...pooled] : nodes.flatMap((node) => node.disks || []).filter((disk) => disk.health?.available);
+  const disks = pooled.size ? [...pooled] : nodes.filter((node) => node.alive !== false).flatMap((node) => node.disks).filter((disk) => disk.health?.available);
   const temps = disks.map(diskTemp).filter((temp) => temp > 0);
   const bad = disks.filter(diskBad);
   const badPools = volumes.filter((volume) => !volume.healthy);
   const total = volumes.reduce((sum, volume) => ({ size: sum.size + volume.size, free: sum.free + volume.free }), { size: 0, free: 0 });
-  const counts = alertsView?.counts || {};
-  const firing = Object.values(counts).reduce((sum, count) => sum + (Number(count) || 0), 0);
+  const firing = firingAlerts(alertsView, nodeName, now);
 
   return {
     values: {
@@ -138,7 +141,7 @@ function computeAsgardStats(storageNodes, alertsView, nodeName) {
       return {
         name: disk.name || disk.id,
         type: 'Drive',
-        pool: disk.zpool || disk.bulk || 'Drives',
+        pool: disk.poolLabel || 'Drives',
         temp: temp || null,
         errors: disk.newBadSectors || 0,
         bad: diskBad(disk),
@@ -175,6 +178,9 @@ class AsgardSource {
       : this.load();
     this.lastRead = null;
     this.lastError = null;
+    // Bumped on every connect and disconnect, so a read that started before
+    // one can't put the old Realm's stats back.
+    this.generation = 0;
   }
 
   load() {
@@ -200,8 +206,15 @@ class AsgardSource {
       node: node || null,
       caFingerprint: ca ? fingerprint(ca) : null,
       lastRead: this.lastRead,
-      error: this.lastError,
+      error: this.lastError || this.setupProblem(),
     };
+  }
+
+  // Why a connection AsgardOS set up can't be used, if it can't.
+  setupProblem() {
+    if (!this.managed || this.configured) return null;
+    if (!this.config.url) return 'AsgardOS gave this app an address that is not https (ASGARDOS_URL). Reinstall the app from the AsgardOS App Store.';
+    return 'AsgardOS gave this app no Realm certificate (ASGARDOS_CA). Reinstall the app from the AsgardOS App Store.';
   }
 
   get(pathname, config = this.config) {
@@ -221,14 +234,17 @@ class AsgardSource {
     return computeAsgardStats(nodes, alertsView, this.config.node);
   }
 
+  // The stats, or null when the read failed or the connection changed meanwhile.
   async readStats() {
+    const generation = this.generation;
     try {
       const stats = await this.read();
+      if (generation !== this.generation) return null;
       this.lastRead = new Date().toISOString();
       this.lastError = null;
       return { available: true, error: null, ...stats };
     } catch (error) {
-      this.lastError = error.message;
+      if (generation === this.generation) this.lastError = error.message;
       return null;
     }
   }
@@ -247,19 +263,30 @@ class AsgardSource {
     if (this.managed) throw new Error('AsgardOS set up this connection. Change it in AsgardOS instead.');
     const origin = cleanUrl(url);
     if (!origin) throw new Error('Use the AsgardOS address that starts with https://');
-    const next = { url: origin, token: String(token || '').trim() || this.config.token, ca: '', node: String(node || '').trim() };
-    if (!next.token) throw new Error('Paste a view-only API token from AsgardOS');
-    next.ca = origin === this.config.url && this.config.ca ? this.config.ca : await this.fetchCa(origin);
+    const ca = await this.fetchCa(origin);
+    // The saved token only ever goes back to the same address with the same
+    // Realm certificate. Anything else needs the token pasted again.
+    const same = origin === this.config.url && ca === this.config.ca;
+    const next = { url: origin, token: String(token || '').trim() || (same ? this.config.token : ''), ca, node: String(node || '').trim() };
+    if (!next.token) {
+      throw new Error(this.config.token && origin === this.config.url
+        ? 'The Realm certificate changed. Paste the token again to trust the new one.'
+        : 'Paste a view-only API token from AsgardOS');
+    }
     const nodes = await this.get('/api/v1/storage/nodes', next);
     if (!Array.isArray(nodes)) throw new Error('AsgardOS sent an unexpected storage list');
     if (next.node && !nodes.some((item) => item.node === next.node)) throw new Error(`AsgardOS has no node called ${next.node}`);
     this.config = next;
+    this.generation += 1;
+    this.lastRead = null;
+    this.lastError = null;
     this.save();
   }
 
   disconnect() {
     if (this.managed) throw new Error('AsgardOS set up this connection. Remove it in AsgardOS instead.');
     this.config = { url: null, token: '', ca: '', node: '' };
+    this.generation += 1;
     this.lastRead = null;
     this.lastError = null;
     try {

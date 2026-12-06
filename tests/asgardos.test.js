@@ -35,8 +35,23 @@ const nodes = [
   },
 ];
 
+const alert = (subject, extra = {}) => ({ subject, state: 'firing', severity: 'warning', ...extra });
+const alerts = {
+  active: [
+    alert('asg-storage/pool/endgame', { severity: 'critical' }),
+    alert('asg-storage'),
+    alert('asg-storage/disk/sdd'),
+    alert('asg-storage', { severity: 'info' }),
+    alert('asg-storage', { ackedBy: 'david' }),
+    alert('asg-storage', { silencedUntil: '2999-01-01T00:00:00Z' }),
+    alert('asg-storage', { silencedUntil: '2000-01-01T00:00:00Z' }),
+    alert('asg-storage', { state: 'resolved' }),
+    alert('asg-compute1/pool/fast'),
+  ],
+};
+
 test('AsgardOS stats cover one node: pools, temperatures, sleeping and bad drives, alerts', () => {
-  const stats = computeAsgardStats(nodes, { counts: { critical: 1, warning: 2 } }, 'asg-storage');
+  const stats = computeAsgardStats(nodes, alerts, 'asg-storage');
   assert.deepStrictEqual(stats.volumes.map((volume) => [volume.key, volume.kind, volume.drives, volume.hottest, volume.usedPct]), [
     ['endgame', 'ZFS', 2, 41, 60],
     ['media', 'Bulk', 2, 36, 75],
@@ -47,8 +62,8 @@ test('AsgardOS stats cover one node: pools, temperatures, sleeping and bad drive
   assert.strictEqual(values.disks_active, 3, 'the sleeping drive is not counted as awake');
   assert.strictEqual(values.disks_total, 4, 'only drives in a pool count');
   assert.strictEqual(values.disks_bad, 1);
-  assert.strictEqual(values.alerts_firing, 3);
-  assert.strictEqual(values.parity_errors, 3);
+  assert.strictEqual(values.alerts_firing, 4, 'warning and critical, not acked or silenced, about this node');
+  assert.strictEqual(values.parity_errors, 4);
   assert.strictEqual(values.volume_endgame_temp_max, 41);
   assert.strictEqual(values.volume_media_free_tb, 5);
   assert.strictEqual(values.storage_free_tb, 9.5);
@@ -56,11 +71,32 @@ test('AsgardOS stats cover one node: pools, temperatures, sleeping and bad drive
 });
 
 test('every node is used when none is set, and an unhealthy pool counts as a problem', () => {
-  const stats = computeAsgardStats(nodes, null, '');
+  const stats = computeAsgardStats(nodes, alerts, '');
   assert.ok(stats.volumes.some((volume) => volume.key === 'asg-compute1_fast' && !volume.healthy));
   assert.strictEqual(stats.values.disks_bad, 2);
   assert.strictEqual(stats.values.disk_temp_max, 60);
-  assert.strictEqual(stats.values.alerts_firing, 0);
+  assert.strictEqual(stats.values.alerts_firing, 5);
+  // Drives are grouped under the same node-and-pool names as the pools.
+  assert.ok(stats.disks.some((disk) => disk.pool === 'asg-compute1 fast'));
+  assert.ok(stats.disks.some((disk) => disk.pool === 'asg-storage endgame'));
+});
+
+test('pool keys keep the node across the Realm, even with one node, so screens survive a node joining', () => {
+  const stats = computeAsgardStats([nodes[0]], null, '');
+  assert.ok(stats.volumes.some((volume) => volume.key === 'asg-storage_endgame'));
+});
+
+test('a node that stopped reporting gives no readings', () => {
+  const dead = [{ ...nodes[0], alive: false }, nodes[1]];
+  assert.throws(() => computeAsgardStats(dead, null, 'asg-storage'), /isn't reporting/);
+  const stats = computeAsgardStats(dead, null, '');
+  assert.strictEqual(stats.values.disk_temp_max, 60, "the silent node's 41° drive is left out");
+});
+
+test('a ZFS pool and a bulk array with the same name get different keys', () => {
+  const same = [{ node: 'n', disks: [], zpools: [{ name: 'media', health: 'ONLINE', sizeBytes: TB, freeBytes: 0 }], bulk: [{ name: 'media', sizeBytes: TB, freeBytes: 0, drives: [] }], local: { sizeBytes: TB, freeBytes: 0 } }];
+  const keys = computeAsgardStats(same, null, 'n').volumes.map((volume) => volume.key);
+  assert.deepStrictEqual(keys, ['media', 'media_bulk', 'local']);
 });
 
 test('only https addresses without credentials are accepted', () => {
@@ -77,7 +113,7 @@ function fakeAsgard(calls) {
     calls.push({ path: url.pathname + url.search, ...options });
     if (url.pathname === '/api/v1/realm/ca') return CA;
     if (url.pathname === '/api/v1/storage/nodes') return nodes;
-    if (url.pathname === '/api/v1/alerts') return { counts: { warning: 1 } };
+    if (url.pathname === '/api/v1/alerts') return { active: [{ subject: 'asg-storage', state: 'firing', severity: 'warning' }] };
     throw new Error('unexpected');
   };
 }
@@ -104,8 +140,46 @@ test('connecting from the System page pins the Realm CA and saves the token priv
   assert.ok(again.configured);
   await again.connect({ url: 'https://10.0.0.5:8443', token: '', node: '' });
   assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).token, 'secret');
-  again.disconnect();
+
+  // The saved token never goes to another address.
+  calls.length = 0;
+  await assert.rejects(again.connect({ url: 'https://10.0.0.50:8443', token: '', node: '' }), /Paste a view-only API token/);
+  assert.ok(!calls.some((call) => call.token === 'secret'));
+
+  // Nor to the same address once its Realm certificate changed.
+  const rotated = new AsgardSource({ file, env: {}, request: async (url, options) => (url.pathname === '/api/v1/realm/ca' ? CA.replace('AAAA', 'BBBB') : fakeAsgard([])(url, options)) });
+  await assert.rejects(rotated.connect({ url: 'https://10.0.0.5:8443', token: '', node: '' }), /certificate changed/);
+  await rotated.connect({ url: 'https://10.0.0.5:8443', token: 'new', node: '' });
+  assert.ok(rotated.view().caFingerprint);
+
+  rotated.disconnect();
   assert.ok(!fs.existsSync(file));
+});
+
+test('a read that finishes after a disconnect is thrown away', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lianli-asgard-'));
+  let release;
+  const slow = async (url, options) => {
+    if (url.pathname === '/api/v1/storage/nodes' && release === undefined) await new Promise((resolve) => { release = resolve; });
+    return fakeAsgard([])(url, options);
+  };
+  const source = new AsgardSource({ file: path.join(dir, 'a.json'), env: {}, request: fakeAsgard([]) });
+  await source.connect({ url: 'https://h:8443', token: 't', node: '' });
+  source.request = slow;
+  const reading = source.readStats();
+  await new Promise((resolve) => setImmediate(resolve));
+  source.disconnect();
+  release();
+  assert.strictEqual(await reading, null);
+  assert.strictEqual(source.view().lastRead, null);
+});
+
+test('an incomplete connection from AsgardOS says what is wrong', () => {
+  const noCa = new AsgardSource({ env: { ASGARDOS_URL: 'https://h:8443', ASGARDOS_TOKEN: 't' } });
+  assert.ok(noCa.managed && !noCa.configured);
+  assert.match(noCa.view().error, /ASGARDOS_CA/);
+  const http = new AsgardSource({ env: { ASGARDOS_URL: 'http://h:8443', ASGARDOS_TOKEN: 't', ASGARDOS_CA: CA } });
+  assert.match(http.view().error, /ASGARDOS_URL/);
 });
 
 test('a bad node name or a non-certificate answer is refused', async () => {

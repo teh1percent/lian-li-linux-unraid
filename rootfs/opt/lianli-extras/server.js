@@ -974,7 +974,7 @@ function main() {
   // On AsgardOS the stats come from its API (see lib/asgardos.js), on Unraid
   // from emhttp's files. PLATFORM=asgardos comes from the AsgardOS store.
   const asgard = new AsgardSource({ file: env.ASGARDOS_FILE || path.join(path.dirname(options.settingsFile), 'asgardos.json') });
-  setPlatform(/^asgardos$/i.test(env.PLATFORM || '') || asgard.managed || asgard.configured ? 'AsgardOS' : 'Unraid');
+  setPlatform(/^asgardos$/i.test(env.PLATFORM || '') || asgard.managed ? 'AsgardOS' : 'Unraid');
   const noStats = (error) => ({
     available: false, error, values: { ...EMPTY_VALUES, alerts_firing: 0 }, hasTemps: false, hasArray: false, volumes: [], disks: [], arrayState: 'UNKNOWN',
   });
