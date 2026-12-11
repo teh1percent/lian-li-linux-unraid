@@ -132,8 +132,8 @@ function renderHealth() {
   else if (status.alert) [tone, text] = ['bad', alertText(status.alert)];
   else if (status.error) [tone, text] = ['warn', 'Needs attention'];
   else if (status.muted) [tone, text] = ['warn', 'Alerts muted'];
-  else if (data.devices.some((device) => device.noReading && !device.hidden)) [tone, text] = ['warn', 'Fan not reporting'];
-  else if (data.missingScreens?.length) [tone, text] = ['warn', data.missingScreens.length > 1 ? 'Screens missing' : 'Screen missing'];
+  else if (silentFans().length) [tone, text] = ['warn', 'Fan not reporting'];
+  else if (data.missingScreens.length) [tone, text] = ['warn', data.missingScreens.length > 1 ? 'Screens missing' : 'Screen missing'];
   element.className = `health ${tone}`;
   element.textContent = text;
 }
@@ -290,17 +290,26 @@ function rpmPill(device) {
   return `<span class="pill ${rpm.length ? 'live' : ''}">${rpm.length ? `${rpm.join(' / ')} RPM` : '0 RPM'}</span>`;
 }
 
+// Fans whose controller reports 0 RPM at a fixed speed.
+function silentFans() {
+  return data.devices.filter((device) => device.noReading && !device.hidden);
+}
+
+// Whether a fan's own screen has dropped off USB.
+function screenMissing(device) {
+  return data.missingScreens.some((screen) => screen.fanId === device.id);
+}
+
 // What to check when the daemon has lost touch with a fan or its screen.
 function hardwareNotice() {
-  const silent = data.devices.filter((device) => device.noReading && !device.hidden);
-  const missing = data.missingScreens || [];
-  if (!silent.length && !missing.length) return '';
+  const silent = silentFans();
+  if (!silent.length && !data.missingScreens.length) return '';
   // A fan and its own screen go in one line; names repeat, so the fan's line
   // points at its "No reading" badge.
-  const ownScreen = (device) => missing.some((screen) => screen.fanId === device.id);
+  const silentIds = new Set(silent.map((device) => device.id));
   const lines = [
-    ...silent.map((device) => `${esc(device.name)} (marked No reading) reports 0 RPM while set to a fixed speed${ownScreen(device) ? ', and its screen is no longer on USB' : ''}.`),
-    ...missing.filter((screen) => !silent.some((device) => device.id === screen.fanId)).map((screen) => `${esc(screen.name)} is no longer on USB.`),
+    ...silent.map((device) => `${esc(device.name)} (marked No reading) reports 0 RPM while set to a fixed speed${screenMissing(device) ? ', and its screen is no longer on USB' : ''}.`),
+    ...data.missingScreens.filter((screen) => !silentIds.has(screen.fanId)).map((screen) => `${esc(screen.name)} is no longer on USB.`),
   ];
   const title = silent.length ? 'A fan has lost its connection' : 'A fan screen is not connected';
   return `<div class="card notice"><b>${title}</b><br><span class="muted">${lines.join('<br>')}<br>${silent.length ? "A fan can keep spinning on its controller's own default speed when the cable between them is loose. " : ''}With the server off, unplug that fan's cable at both ends and plug it back in firmly.</span></div>`;

@@ -6,7 +6,7 @@ const { test } = require('node:test');
 
 const { missingScreens, noReading } = require(path.join(__dirname, '..', 'rootfs', 'opt', 'lianli-extras', 'lib', 'hardware'));
 
-const fan = { device_id: 'hid:43a8:0102:1-14.3.4', name: 'TL Flex LCD Controller', has_fan: true, is_unbound_wireless: false };
+const fan = { device_id: 'hid:43a8:0102:1-14.3.4', family: 'WiredReceiver', name: 'TL Flex LCD Controller', has_fan: true, is_unbound_wireless: false };
 
 test('a screen the daemon waits for is named after the fan on its hub', () => {
   const telemetry = { media_preparation: { 0: { device_id: 'serial:hid:1cbe:a018:1-14.3.3', state: 'waiting_for_device' } } };
@@ -31,5 +31,6 @@ test('only a wired fan at a fixed speed that reads 0 RPM has no reading', () => 
   assert.strictEqual(noReading(fan, [0], 'Quiet'), false, 'curve');
   assert.strictEqual(noReading(fan, [0], '__mb_sync__'), false, 'motherboard');
   assert.strictEqual(noReading(fan, [0], 20), false, 'below the dashboard minimum');
-  assert.strictEqual(noReading({ ...fan, device_id: 'wireless:aa' }, [0], 255), false, 'wireless fans report over the radio');
+  assert.strictEqual(noReading({ ...fan, device_id: 'wireless:aa', family: 'Tlv2Led' }, [0], 255), false, 'wireless fans report over the radio');
+  assert.strictEqual(noReading({ ...fan, family: 'UniHubSl' }, [0], 255), false, 'a hub port with nothing on it reads 0');
 });

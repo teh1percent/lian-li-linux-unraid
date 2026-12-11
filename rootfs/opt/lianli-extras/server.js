@@ -32,7 +32,7 @@ const { BadRequest, check, isInt, isText } = require('./lib/check');
 const { DaemonClient } = require('./lib/daemon');
 const { Engine, Store, mediaType, findEntry, ALERT_TEMPLATES } = require('./lib/engine');
 const { createFans, MIN_FAN_PERCENT } = require('./lib/fans');
-const { missingScreens, noReading, usbParent } = require('./lib/hardware');
+const { hubFan, missingScreens, noReading } = require('./lib/hardware');
 const { History } = require('./lib/history');
 const { SystemStats } = require('./lib/system');
 const { createLights } = require('./lib/lights');
@@ -89,9 +89,8 @@ const COOKIE_FLAGS = 'HttpOnly; SameSite=Lax; Path=/';
 // A TL Flex screen sits behind the same receiver hub as its fan's controller,
 // so an unnamed screen takes that fan's name: "Left screen".
 function screenOwnerName(device, devices, names) {
-  const parent = device.has_lcd && !device.has_fan && usbParent(device.device_id);
-  const fan = parent && devices.find((other) => other.has_fan && names[other.device_id] && usbParent(other.device_id) === parent);
-  return fan ? `${names[fan.device_id]} screen` : null;
+  const fan = device.has_lcd && !device.has_fan ? hubFan(device.device_id, devices) : null;
+  return fan && names[fan.device_id] ? `${names[fan.device_id]} screen` : null;
 }
 
 function isAio(device) {

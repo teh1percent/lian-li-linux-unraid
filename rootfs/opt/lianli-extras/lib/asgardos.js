@@ -212,14 +212,14 @@ class AsgardSource {
     return 'AsgardOS gave this app no Realm certificate (ASGARDOS_CA). Reinstall the app from the AsgardOS App Store.';
   }
 
-  get(pathname, config = this.config, checkHost = false) {
-    return this.request(new URL(pathname, config.url), { token: config.token, ca: config.ca, checkHost });
+  get(pathname, config = this.config) {
+    return this.request(new URL(pathname, config.url), { token: config.token, ca: config.ca, checkHost: config.checkHost === true });
   }
 
-  async read(config = this.config, checkHost = false) {
+  async read(config = this.config) {
     const [nodes, alertsView] = await Promise.all([
-      this.get('/api/v1/storage/nodes', config, checkHost),
-      this.get('/api/v1/alerts', config, checkHost).catch(() => null),
+      this.get('/api/v1/storage/nodes', config),
+      this.get('/api/v1/alerts', config).catch(() => null),
     ]);
     if (!Array.isArray(nodes)) throw new Error('AsgardOS sent an unexpected storage list');
     if (config.node && !nodes.some((node) => node.node === config.node)) throw new Error(`AsgardOS has no node called ${config.node}`);
@@ -273,7 +273,7 @@ class AsgardSource {
     }
     const moved = !pasted && origin !== this.config.url;
     try {
-      await this.read(next, moved);
+      await this.read({ ...next, checkHost: moved });
     } catch (error) {
       if (moved && error.code === 'ERR_TLS_CERT_ALTNAME_INVALID') {
         throw new Error("That address's certificate is not issued for it. Paste the token again to use this address.");
@@ -316,8 +316,9 @@ class AsgardSource {
 }
 
 // GET a JSON (or raw) answer from AsgardOS. The certificate must chain to the
-// Realm's CA; the host name isn't checked, since nodes are often reached by
-// address and only this Realm's CA is trusted.
+// Realm's CA. The host name is only checked with checkHost (a saved token going
+// to a new address), since nodes are often reached by an address their
+// certificate lacks and only this Realm's CA is trusted.
 function httpsRequest(url, { token, ca, insecure = false, raw = false, checkHost = false }) {
   return new Promise((resolve, reject) => {
     const req = https.request(url, {

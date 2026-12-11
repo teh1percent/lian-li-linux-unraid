@@ -161,7 +161,7 @@ function fanPicture(device, lcd, index, last) {
     <figcaption>
       <b>${esc(device.name)}</b>
       <span class="muted">${esc(lightsLabel(device))}</span>
-      <span class="muted">${esc(lcd ? screenLabel(lcd) : (data.missingScreens || []).some((screen) => screen.fanId === device.id) ? 'Screen not on USB' : 'No screen')}</span>
+      <span class="muted">${esc(lcd ? screenLabel(lcd) : screenMissing(device) ? 'Screen not on USB' : 'No screen')}</span>
       ${rpmPill(device)}
       ${moves}
     </figcaption>

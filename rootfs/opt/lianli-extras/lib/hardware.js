@@ -25,19 +25,26 @@ function missingScreens(telemetry, devices, nameOf) {
     .map((entry) => entry.device_id.replace(/^serial:/, ''))
     .filter((id) => !listed.has(id)));
   return [...ids].flatMap((id) => {
-    const parent = usbParent(id);
-    const fans = parent ? devices.filter((device) => device.has_fan && usbParent(device.device_id) === parent) : [];
-    return fans.length === 1 ? [{ id, fanId: fans[0].device_id, name: `${nameOf(fans[0])} screen` }] : [];
+    const fan = hubFan(id, devices);
+    return fan ? [{ id, fanId: fan.device_id, name: `${nameOf(fan)} screen` }] : [];
   });
 }
 
-// A wired fan set to a fixed speed whose controller reports only 0 RPM. An empty
-// reading (just started) or a curve or motherboard setting doesn't count.
+// The one fan controller behind the same USB hub as a screen, or null when
+// there is none or more than one (then the owner is unclear).
+function hubFan(screenId, devices) {
+  const parent = usbParent(screenId);
+  const fans = parent ? devices.filter((device) => device.has_fan && usbParent(device.device_id) === parent) : [];
+  return fans.length === 1 ? fans[0] : null;
+}
+
+// A wired receiver (TL Flex and the like) set to a fixed speed that reports
+// only 0 RPM. An empty reading (just started) or a curve or motherboard setting
+// doesn't count. Hubs with several ports are left out: an empty port reads 0.
 function noReading(device, rpms, speed) {
-  return device.has_fan === true && !device.is_unbound_wireless
-    && String(device.device_id).startsWith('hid:')
+  return device.has_fan === true && device.family === 'WiredReceiver'
     && typeof speed === 'number' && speed >= MIN_FIXED_SPEED
     && rpms.length > 0 && rpms.every((value) => value === 0);
 }
 
-module.exports = { missingScreens, noReading, usbParent };
+module.exports = { hubFan, missingScreens, noReading };
