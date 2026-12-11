@@ -141,14 +141,27 @@ test('connecting from the System page pins the Realm CA and saves the token priv
   await again.connect({ url: 'https://10.0.0.5:8443', token: '', node: '' });
   assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).token, 'secret');
 
-  // The saved token never goes to another address.
+  // Another node of the same Realm (same certificate) keeps the saved token,
+  // and only talks to it with that Realm's CA pinned.
   calls.length = 0;
-  await assert.rejects(again.connect({ url: 'https://10.0.0.50:8443', token: '', node: '' }), /Paste a view-only API token/);
-  assert.ok(!calls.some((call) => call.token === 'secret'));
+  await again.connect({ url: 'https://10.0.0.50:8443', token: '', node: '' });
+  assert.strictEqual(again.view().url, 'https://10.0.0.50:8443');
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).token, 'secret');
+  assert.ok(calls.filter((call) => call.token === 'secret').every((call) => call.ca === CA && !call.insecure));
 
-  // Nor to the same address once its Realm certificate changed.
-  const rotated = new AsgardSource({ file, env: {}, request: async (url, options) => (url.pathname === '/api/v1/realm/ca' ? CA.replace('AAAA', 'BBBB') : fakeAsgard([])(url, options)) });
-  await assert.rejects(rotated.connect({ url: 'https://10.0.0.5:8443', token: '', node: '' }), /certificate changed/);
+  // The saved token never goes to an address with another Realm certificate,
+  // whether it is a new address or the same one.
+  const other = async (url, options) => {
+    calls.push({ path: url.pathname, ...options });
+    return url.pathname === '/api/v1/realm/ca' ? CA.replace('AAAA', 'BBBB') : fakeAsgard([])(url, options);
+  };
+  calls.length = 0;
+  const elsewhere = new AsgardSource({ file, env: {}, request: other });
+  await assert.rejects(elsewhere.connect({ url: 'https://10.0.0.99:8443', token: '', node: '' }), /different Realm certificate/);
+  assert.ok(!calls.some((call) => call.token === 'secret'));
+  const rotated = new AsgardSource({ file, env: {}, request: other });
+  await assert.rejects(rotated.connect({ url: 'https://10.0.0.50:8443', token: '', node: '' }), /different Realm certificate/);
+  assert.ok(!calls.some((call) => call.token === 'secret'));
   await rotated.connect({ url: 'https://10.0.0.5:8443', token: 'new', node: '' });
   assert.ok(rotated.view().caFingerprint);
 

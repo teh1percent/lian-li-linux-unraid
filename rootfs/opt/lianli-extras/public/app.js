@@ -131,6 +131,8 @@ function renderHealth() {
   if (!daemon.connected) [tone, text] = ['bad', 'Daemon offline'];
   else if (status.alert) [tone, text] = ['bad', alertText(status.alert)];
   else if (status.error) [tone, text] = ['warn', 'Needs attention'];
+  else if (data.missingScreens?.length) [tone, text] = ['warn', data.missingScreens.length > 1 ? 'Screens missing' : 'Screen missing'];
+  else if (data.devices.some((device) => device.noReading)) [tone, text] = ['warn', 'Fan not reporting'];
   else if (status.muted) [tone, text] = ['warn', 'Alerts muted'];
   element.className = `health ${tone}`;
   element.textContent = text;
@@ -280,13 +282,34 @@ function aioStatusCard() {
   return `<div class="card"><div class="card-head"><h2>AIO</h2></div>${aios.map((device) => `<div class="row"><span>${esc(device.name)}</span><span class="row-actions">${aioPills(device)}</span></div>`).join('')}</div>`;
 }
 
+// A fan's speed pill: its RPM, or why there is none.
+function rpmPill(device) {
+  if (device.unbound) return '<span class="pill">Not paired</span>';
+  if (device.noReading) return '<span class="pill warn" title="Set to a fixed speed but its controller reports 0 RPM">No reading</span>';
+  const rpm = (device.rpms || []).filter((value) => value > 0);
+  return `<span class="pill ${rpm.length ? 'live' : ''}">${rpm.length ? `${rpm.join(' / ')} RPM` : '0 RPM'}</span>`;
+}
+
+// What to check when the daemon has lost touch with a fan or its screen.
+function hardwareNotice() {
+  const silent = data.devices.filter((device) => device.noReading && !device.hidden);
+  const missing = data.missingScreens || [];
+  if (!silent.length && !missing.length) return '';
+  // A fan and its own screen go in one line; names repeat, so the fan's line
+  // points at its "No reading" badge.
+  const ownScreen = (device) => missing.some((screen) => screen.fanId === device.id);
+  const lines = [
+    ...silent.map((device) => `${esc(device.name)} (marked No reading) reports 0 RPM while set to a fixed speed${ownScreen(device) ? ', and its screen is no longer on USB' : ''}.`),
+    ...missing.filter((screen) => !silent.some((device) => device.id === screen.fanId)).map((screen) => `${esc(screen.name)} is no longer on USB.`),
+  ];
+  return `<div class="card notice"><b>A fan has lost its connection</b><br><span class="muted">${lines.join('<br>')}<br>A fan can keep spinning on its controller's own default speed when the cable between them is loose. With the server off, unplug that fan's cable at both ends and plug it back in firmly.</span></div>`;
+}
+
 function fansCard(devices) {
   const fans = devices.filter((device) => device.hasFan && !device.isAio);
   const silent = fans.length > 0 && fans.every((device) => !device.unbound && !device.rpms.some((value) => value > 0));
   return `<div class="card"><div class="card-head"><h2>Fans</h2></div>${fans.length ? fans.map((device) => {
-    const rpm = device.rpms.filter((value) => value > 0);
-    const reading = device.unbound ? 'Not paired' : rpm.length ? `${rpm.join(' / ')} RPM` : '0 RPM';
-    return `<div class="row"><span>${esc(device.name)}</span><span class="pill ${rpm.length ? 'live' : ''}">${reading}</span></div>`;
+    return `<div class="row"><span>${esc(device.name)}</span>${rpmPill(device)}</div>`;
   }).join('') : '<span class="empty">No fan groups found.</span>'}
   ${silent ? '<p class="muted">Every group reports 0 RPM. This is what the fans send over the radio, so check that they have power and are plugged into their controller.</p>' : ''}</div>`;
 }
@@ -303,6 +326,7 @@ function renderOverview() {
     html += `<div class="card notice row"><span>Alerts are muted.</span><button class="btn" data-mute="0">Unmute</button></div>`;
   }
   if (status.error) html += `<div class="card notice">Automation problem: ${esc(status.error)}</div>`;
+  html += hardwareNotice();
   if (!stats.available) {
     html += data.platform === 'AsgardOS'
       ? `<div class="card notice">AsgardOS stats aren't available. Check the AsgardOS card on the System page.<br><span class="muted">${esc(stats.error)}</span></div>`
@@ -374,7 +398,8 @@ function curveEditor() {
 
 function renderFans() {
   const fans = data.devices.filter((device) => device.hasFan && !device.unbound && !device.isAio && !device.hidden);
-  let html = fans.length ? `<div class="cards">${fans.map((device) => {
+  let html = hardwareNotice();
+  html += fans.length ? `<div class="cards">${fans.map((device) => {
     const mode = fanMode(device);
     const isCurve = typeof device.speed === 'string';
     const known = !isCurve || data.curves.includes(device.speed) || mode !== 'single';
@@ -383,9 +408,8 @@ function renderFans() {
       .concat(data.curves.map((curve) => option(`curve:${curve}`, `Curve: ${curve}`, mode === 'single' && device.speed === curve)))
       .concat(fanModeOptions(device, mode));
     if (!known) options.push('<option selected disabled>Custom setting</option>');
-    const rpm = device.rpms.filter((value) => value > 0);
     return `<div class="card" data-device="${esc(device.id)}">
-      <div class="card-head"><h2>${esc(device.name)}</h2><span class="pill ${rpm.length ? 'live' : ''}">${rpm.length ? `${rpm.join(' / ')} RPM` : '0 RPM'}</span></div>
+      <div class="card-head"><h2>${esc(device.name)}</h2>${rpmPill(device)}</div>
       <label style="margin-top:0">Mode<select data-fan-mode>${options.join('')}</select></label>
       ${isCurve || mode !== 'single' ? '' : `<label><span class="slider-label"><span>Speed</span><span data-out>${percent}%</span></span><input type="range" min="${MIN_FAN}" max="100" step="5" value="${percent}" data-fan-speed></label>`}
       ${fanModeDetail(device, mode)}

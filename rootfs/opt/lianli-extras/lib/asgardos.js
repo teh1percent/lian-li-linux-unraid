@@ -257,13 +257,16 @@ class AsgardSource {
     const origin = cleanUrl(url);
     if (!origin) throw new Error('Use the AsgardOS address that starts with https://');
     const ca = await this.fetchCa(origin);
-    // The saved token only ever goes back to the same address with the same
-    // Realm certificate. Anything else needs the token pasted again.
-    const same = origin === this.config.url && ca === this.config.ca;
-    const next = { url: origin, token: String(token || '').trim() || (same ? this.config.token : ''), ca, node: String(node || '').trim() };
+    // The saved token is kept when the address answers with the same Realm
+    // certificate, so moving to another node of the same Realm needs no new
+    // token. It is safe: every request with the token checks that the server's
+    // certificate chains to that CA, which only this Realm's nodes have. A
+    // different certificate means a different Realm, which needs its own token.
+    const sameRealm = Boolean(this.config.ca) && ca === this.config.ca;
+    const next = { url: origin, token: String(token || '').trim() || (sameRealm ? this.config.token : ''), ca, node: String(node || '').trim() };
     if (!next.token) {
-      throw new Error(this.config.token && origin === this.config.url
-        ? 'The Realm certificate changed. Paste the token again to trust the new one.'
+      throw new Error(this.config.token
+        ? 'That address has a different Realm certificate. Paste a view-only API token for it.'
         : 'Paste a view-only API token from AsgardOS');
     }
     await this.read(next);

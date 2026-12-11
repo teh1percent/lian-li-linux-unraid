@@ -32,6 +32,7 @@ const { BadRequest, check, isInt, isText } = require('./lib/check');
 const { DaemonClient } = require('./lib/daemon');
 const { Engine, Store, mediaType, findEntry, ALERT_TEMPLATES } = require('./lib/engine');
 const { createFans, MIN_FAN_PERCENT } = require('./lib/fans');
+const { missingScreens, noReading, usbParent } = require('./lib/hardware');
 const { History } = require('./lib/history');
 const { SystemStats } = require('./lib/system');
 const { createLights } = require('./lib/lights');
@@ -84,12 +85,6 @@ const PUBLIC_FILES = {
 };
 const SESSION_COOKIE = 'lianli_session';
 const COOKIE_FLAGS = 'HttpOnly; SameSite=Lax; Path=/';
-
-// The USB hub a device sits behind, such as "1-14.2" for "hid:1cbe:a018:1-14.2.3".
-function usbParent(id) {
-  const match = /:(\d+-[\d.]+)$/.exec(id || '');
-  return match && match[1].includes('.') ? match[1].replace(/\.\d+$/, '') : null;
-}
 
 // A TL Flex screen sits behind the same receiver hub as its fan's controller,
 // so an unnamed screen takes that fan's name: "Left screen".
@@ -264,6 +259,7 @@ function createApp({ daemon, engine, store, options, history, auth, system, asga
         aioSensors: aioSensorList(listed).map((sensor) => ({ id: JSON.stringify(sensor.source), name: sensorName(sensor) })),
         profiles: profiles.map((profile) => ({ name: profile.name, deviceId: profile.device_id })),
         pixelClean: Object.values(telemetry.pixel_clean_statuses || {}).filter((item) => item.active),
+        missingScreens: missingScreens(telemetry, devices, (device) => store.data.names[device.device_id] || device.name),
         devices: devices.map((device) => {
           const caps = capabilities.find((item) => item.device_id === device.device_id);
           const rgbEntry = rgbDevices.find((item) => item.device_id === device.device_id);
@@ -272,6 +268,7 @@ function createApp({ daemon, engine, store, options, history, auth, system, asga
           const entry = findEntry(config, device.device_id);
           const rpms = splitRpms(device, telemetry);
           const aio = isAio(device);
+          const speed = fans.find((group) => group.device_id === device.device_id)?.speeds?.[0] ?? null;
           return {
             ...Object.assign({}, ...features.map((feature) => feature.device?.(device, context))),
             id: device.device_id,
@@ -292,7 +289,8 @@ function createApp({ daemon, engine, store, options, history, auth, system, asga
             isAio: aio,
             hidden: Boolean(device.wireless_group_mac),
             aio: aio ? aioView(device, config, rpms.pump, telemetry) : null,
-            speed: fans.find((group) => group.device_id === device.device_id)?.speeds?.[0] ?? null,
+            speed,
+            noReading: !aio && noReading(device, rpms.fans, speed),
             effect: zone?.effect || null,
             rgbModes: (caps?.supported_modes || []).filter((mode) => !HIDDEN_RGB_MODES.has(mode)),
             rgbParams: caps?.sync_effect_parameters || [],
@@ -303,7 +301,7 @@ function createApp({ daemon, engine, store, options, history, auth, system, asga
         }),
       };
     } catch (error) {
-      return { ...base, daemon: { connected: false, error: error.message }, curves: [], curveDetails: [], sensors: [], aioSensors: [], profiles: [], pixelClean: [], daemonSettings: null, devices: [], capabilities: [], pwmHeaders: [], fanTuning: null, rgbPresets: [], quickSync: null, matchedModes: [], syncDevices: [], sources: [], designs: [], screenOptions: {}, startupRecovery: [] };
+      return { ...base, daemon: { connected: false, error: error.message }, curves: [], curveDetails: [], sensors: [], aioSensors: [], profiles: [], pixelClean: [], missingScreens: [], daemonSettings: null, devices: [], capabilities: [], pwmHeaders: [], fanTuning: null, rgbPresets: [], quickSync: null, matchedModes: [], syncDevices: [], sources: [], designs: [], screenOptions: {}, startupRecovery: [] };
     }
   }
 

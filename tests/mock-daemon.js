@@ -88,7 +88,7 @@ function createMockDaemon({ lcds = 3 } = {}) {
       case 'GetDaemonInfo': return ok(state.info);
       case 'ListDevices': return ok([...fans, ...screens, ...state.extra]);
       case 'GetConfig': return ok(state.config);
-      case 'GetTelemetry': return ok({ fan_rpms: { [fans[0].device_id]: [1200, 1210, 1190], ...state.telemetry.fan_rpms }, coolant_temps: state.telemetry.coolant_temps });
+      case 'GetTelemetry': return ok({ fan_rpms: { [fans[0].device_id]: [1200, 1210, 1190], ...state.telemetry.fan_rpms }, coolant_temps: state.telemetry.coolant_temps, media_preparation: state.telemetry.media_preparation || {} });
       case 'GetRgbCapabilities': return ok(fans.map((fan) => ({
         device_id: fan.device_id,
         supported_modes: ['Off', 'Direct', 'Static', 'Rainbow', 'Breathing', 'Meteor'],
