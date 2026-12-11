@@ -143,7 +143,6 @@ function lightsLabel(device) {
 
 function fanPicture(device, lcd, index, last) {
   const key = `${index}`;
-  const rpm = (device.rpms || []).filter((value) => value > 0);
   const selected = fanEdit?.device === device.id ? fanEdit.part : null;
   const moves = fanArrange ? `<div class="fan-move">
       <button class="btn icon" data-fan-move="-1" data-fan-id="${esc(device.id)}" aria-label="Move ${esc(device.name)} earlier" ${index === 0 ? 'disabled' : ''}>&#8592;</button>
@@ -162,8 +161,8 @@ function fanPicture(device, lcd, index, last) {
     <figcaption>
       <b>${esc(device.name)}</b>
       <span class="muted">${esc(lightsLabel(device))}</span>
-      <span class="muted">${esc(lcd ? screenLabel(lcd) : 'No screen')}</span>
-      <span class="pill ${rpm.length ? 'live' : ''}">${rpm.length ? `${rpm.join(' / ')} RPM` : '0 RPM'}</span>
+      <span class="muted">${esc(lcd ? screenLabel(lcd) : screenMissing(device) ? 'Screen not on USB' : 'No screen')}</span>
+      ${rpmPill(device)}
       ${moves}
     </figcaption>
   </figure>`;

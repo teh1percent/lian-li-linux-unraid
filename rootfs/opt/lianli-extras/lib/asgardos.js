@@ -213,7 +213,7 @@ class AsgardSource {
   }
 
   get(pathname, config = this.config) {
-    return this.request(new URL(pathname, config.url), { token: config.token, ca: config.ca });
+    return this.request(new URL(pathname, config.url), { token: config.token, ca: config.ca, checkHost: config.checkHost === true });
   }
 
   async read(config = this.config) {
@@ -257,16 +257,29 @@ class AsgardSource {
     const origin = cleanUrl(url);
     if (!origin) throw new Error('Use the AsgardOS address that starts with https://');
     const ca = await this.fetchCa(origin);
-    // The saved token only ever goes back to the same address with the same
-    // Realm certificate. Anything else needs the token pasted again.
-    const same = origin === this.config.url && ca === this.config.ca;
-    const next = { url: origin, token: String(token || '').trim() || (same ? this.config.token : ''), ca, node: String(node || '').trim() };
+    // The saved token is kept when the new address has the same Realm
+    // certificate, so moving to another node of the same Realm needs no new
+    // token. At a new address, the first read also checks that the server's
+    // own certificate was issued for that address, so the token only goes to
+    // the Realm node that lives there. A different certificate means a
+    // different Realm, which needs its own token.
+    const pasted = String(token || '').trim();
+    const sameRealm = Boolean(this.config.ca) && ca === this.config.ca;
+    const next = { url: origin, token: pasted || (sameRealm ? this.config.token : ''), ca, node: String(node || '').trim() };
     if (!next.token) {
-      throw new Error(this.config.token && origin === this.config.url
-        ? 'The Realm certificate changed. Paste the token again to trust the new one.'
+      throw new Error(this.config.token && this.config.ca
+        ? 'That address has a different Realm certificate. Paste a view-only API token for it.'
         : 'Paste a view-only API token from AsgardOS');
     }
-    await this.read(next);
+    const moved = !pasted && origin !== this.config.url;
+    try {
+      await this.read({ ...next, checkHost: moved });
+    } catch (error) {
+      if (moved && error.code === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+        throw new Error("That address's certificate is not issued for it. Paste the token again to use this address.");
+      }
+      throw error;
+    }
     this.reset(next);
     this.save();
   }
@@ -303,15 +316,16 @@ class AsgardSource {
 }
 
 // GET a JSON (or raw) answer from AsgardOS. The certificate must chain to the
-// Realm's CA; the host name isn't checked, since nodes are often reached by
-// address and only this Realm's CA is trusted.
-function httpsRequest(url, { token, ca, insecure = false, raw = false }) {
+// Realm's CA. The host name is only checked with checkHost (a saved token going
+// to a new address), since nodes are often reached by an address their
+// certificate lacks and only this Realm's CA is trusted.
+function httpsRequest(url, { token, ca, insecure = false, raw = false, checkHost = false }) {
   return new Promise((resolve, reject) => {
     const req = https.request(url, {
       method: 'GET',
       headers: { Accept: raw ? '*/*' : 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       timeout: REQUEST_TIMEOUT_MS,
-      ...(insecure ? { rejectUnauthorized: false } : { ca, checkServerIdentity: () => undefined }),
+      ...(insecure ? { rejectUnauthorized: false } : { ca, ...(checkHost ? {} : { checkServerIdentity: () => undefined }) }),
     }, (res) => {
       const chunks = [];
       let size = 0;
@@ -333,7 +347,7 @@ function httpsRequest(url, { token, ca, insecure = false, raw = false }) {
       });
     });
     req.on('timeout', () => req.destroy(new Error('AsgardOS did not answer in time')));
-    req.on('error', (error) => reject(new Error(error.code === 'ECONNREFUSED' ? 'Cannot reach AsgardOS at that address' : error.message)));
+    req.on('error', (error) => reject(Object.assign(new Error(error.code === 'ECONNREFUSED' ? 'Cannot reach AsgardOS at that address' : error.message), { code: error.code })));
     req.end();
   });
 }

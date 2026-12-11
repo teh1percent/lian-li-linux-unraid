@@ -1218,3 +1218,30 @@ test('an unnamed TL Flex screen takes the name of the fan on its receiver', asyn
     mock.state.extra.splice(mock.state.extra.length - 3, 3);
   }
 });
+
+const FLEX = 'hid:43a8:0102:1-14.3.4';
+
+test('a TL Flex fan that lost its controller link and its screen is flagged, not shown as all good', async () => {
+  mock.state.extra.push({
+    device_id: FLEX, family: 'WiredReceiver', name: 'TL Flex LCD Controller', serial: null, has_lcd: false, has_fan: true,
+    has_pump: false, has_pump_control: false, has_rgb: true, fan_count: 1, is_unbound_wireless: false,
+  });
+  mock.state.telemetry.fan_rpms[FLEX] = [0];
+  mock.state.telemetry.media_preparation = {
+    1: { device_id: 'serial:hid:1cbe:a018:1-14.3.3', state: 'waiting_for_device' },
+    2: { device_id: 'serial:usb:1-2', state: 'ready' },
+  };
+  mock.state.config.fans = { speeds: [{ device_id: FLEX, speeds: [255, 0, 0, 0] }] };
+  let state = await (await call('/api/state')).json();
+  assert.strictEqual(state.devices.find((device) => device.id === FLEX).noReading, true);
+  assert.deepStrictEqual(state.missingScreens, [{ id: 'hid:1cbe:a018:1-14.3.3', fanId: FLEX, name: 'TL Flex LCD Controller screen' }]);
+
+  // A fan that is reading, or one on a curve, is not flagged.
+  mock.state.telemetry.fan_rpms[FLEX] = [1850];
+  state = await (await call('/api/state')).json();
+  assert.strictEqual(state.devices.find((device) => device.id === FLEX).noReading, false);
+  mock.state.telemetry.fan_rpms[FLEX] = [0];
+  mock.state.config.fans = { speeds: [{ device_id: FLEX, speeds: ['Quiet', 0, 0, 0] }] };
+  state = await (await call('/api/state')).json();
+  assert.strictEqual(state.devices.find((device) => device.id === FLEX).noReading, false);
+});
