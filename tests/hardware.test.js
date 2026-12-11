@@ -11,7 +11,13 @@ const fan = { device_id: 'hid:43a8:0102:1-14.3.4', name: 'TL Flex LCD Controller
 test('a screen the daemon waits for is named after the fan on its hub', () => {
   const telemetry = { media_preparation: { 0: { device_id: 'serial:hid:1cbe:a018:1-14.3.3', state: 'waiting_for_device' } } };
   assert.deepStrictEqual(missingScreens(telemetry, [fan], () => 'Top'), [{ id: 'hid:1cbe:a018:1-14.3.3', fanId: fan.device_id, name: 'Top screen' }]);
-  assert.deepStrictEqual(missingScreens(telemetry, [], () => 'x'), [{ id: 'hid:1cbe:a018:1-14.3.3', fanId: null, name: 'A fan screen' }]);
+  // The whole fan was taken out (its controller is gone too), or two controllers
+  // share the hub so the owner is unclear: nothing to point at.
+  assert.deepStrictEqual(missingScreens(telemetry, [], () => 'x'), []);
+  assert.deepStrictEqual(missingScreens(telemetry, [fan, { ...fan, device_id: 'hid:43a8:0102:1-14.3.5' }], () => 'x'), []);
+  // The daemon lists one screen twice: one warning.
+  const twice = { media_preparation: { ...telemetry.media_preparation, 1: telemetry.media_preparation[0] } };
+  assert.strictEqual(missingScreens(twice, [fan], () => 'Top').length, 1);
   // Listed again, or ready: not missing.
   assert.deepStrictEqual(missingScreens(telemetry, [{ device_id: 'hid:1cbe:a018:1-14.3.3', has_lcd: true }], () => 'x'), []);
   assert.deepStrictEqual(missingScreens({ media_preparation: { 0: { device_id: 'serial:a', state: 'ready' } } }, [], () => 'x'), []);

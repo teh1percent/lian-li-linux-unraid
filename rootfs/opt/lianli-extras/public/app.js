@@ -131,9 +131,9 @@ function renderHealth() {
   if (!daemon.connected) [tone, text] = ['bad', 'Daemon offline'];
   else if (status.alert) [tone, text] = ['bad', alertText(status.alert)];
   else if (status.error) [tone, text] = ['warn', 'Needs attention'];
-  else if (data.missingScreens?.length) [tone, text] = ['warn', data.missingScreens.length > 1 ? 'Screens missing' : 'Screen missing'];
-  else if (data.devices.some((device) => device.noReading)) [tone, text] = ['warn', 'Fan not reporting'];
   else if (status.muted) [tone, text] = ['warn', 'Alerts muted'];
+  else if (data.devices.some((device) => device.noReading && !device.hidden)) [tone, text] = ['warn', 'Fan not reporting'];
+  else if (data.missingScreens?.length) [tone, text] = ['warn', data.missingScreens.length > 1 ? 'Screens missing' : 'Screen missing'];
   element.className = `health ${tone}`;
   element.textContent = text;
 }
@@ -302,12 +302,14 @@ function hardwareNotice() {
     ...silent.map((device) => `${esc(device.name)} (marked No reading) reports 0 RPM while set to a fixed speed${ownScreen(device) ? ', and its screen is no longer on USB' : ''}.`),
     ...missing.filter((screen) => !silent.some((device) => device.id === screen.fanId)).map((screen) => `${esc(screen.name)} is no longer on USB.`),
   ];
-  return `<div class="card notice"><b>A fan has lost its connection</b><br><span class="muted">${lines.join('<br>')}<br>A fan can keep spinning on its controller's own default speed when the cable between them is loose. With the server off, unplug that fan's cable at both ends and plug it back in firmly.</span></div>`;
+  const title = silent.length ? 'A fan has lost its connection' : 'A fan screen is not connected';
+  return `<div class="card notice"><b>${title}</b><br><span class="muted">${lines.join('<br>')}<br>${silent.length ? "A fan can keep spinning on its controller's own default speed when the cable between them is loose. " : ''}With the server off, unplug that fan's cable at both ends and plug it back in firmly.</span></div>`;
 }
 
 function fansCard(devices) {
   const fans = devices.filter((device) => device.hasFan && !device.isAio);
-  const silent = fans.length > 0 && fans.every((device) => !device.unbound && !device.rpms.some((value) => value > 0));
+  // Wired fans with no reading get the cable notice instead.
+  const silent = fans.length > 0 && !fans.some((device) => device.noReading) && fans.every((device) => !device.unbound && !device.rpms.some((value) => value > 0));
   return `<div class="card"><div class="card-head"><h2>Fans</h2></div>${fans.length ? fans.map((device) => {
     return `<div class="row"><span>${esc(device.name)}</span>${rpmPill(device)}</div>`;
   }).join('') : '<span class="empty">No fan groups found.</span>'}

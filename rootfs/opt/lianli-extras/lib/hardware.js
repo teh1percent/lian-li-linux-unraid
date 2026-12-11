@@ -14,19 +14,21 @@ function usbParent(id) {
   return match && match[1].includes('.') ? match[1].replace(/\.\d+$/, '') : null;
 }
 
-// Screens the daemon is waiting for, each named after the fan on the same hub
-// when there is one, so the person knows which fan to check.
+// Screens the daemon is waiting for, each named after the fan controller on
+// the same USB hub (a TL Flex screen and its controller share one). Only a
+// screen whose controller is still there counts: when the whole fan was taken
+// out, the controller is gone too and there is nothing to warn about.
 function missingScreens(telemetry, devices, nameOf) {
   const listed = new Set(devices.map((device) => device.device_id));
-  return Object.values(telemetry?.media_preparation || {})
+  const ids = new Set(Object.values(telemetry?.media_preparation || {})
     .filter((entry) => entry?.state === 'waiting_for_device' && typeof entry.device_id === 'string')
     .map((entry) => entry.device_id.replace(/^serial:/, ''))
-    .filter((id) => !listed.has(id))
-    .map((id) => {
-      const parent = usbParent(id);
-      const fan = parent && devices.find((device) => device.has_fan && usbParent(device.device_id) === parent);
-      return { id, fanId: fan ? fan.device_id : null, name: fan ? `${nameOf(fan)} screen` : 'A fan screen' };
-    });
+    .filter((id) => !listed.has(id)));
+  return [...ids].flatMap((id) => {
+    const parent = usbParent(id);
+    const fans = parent ? devices.filter((device) => device.has_fan && usbParent(device.device_id) === parent) : [];
+    return fans.length === 1 ? [{ id, fanId: fans[0].device_id, name: `${nameOf(fans[0])} screen` }] : [];
+  });
 }
 
 // A wired fan set to a fixed speed whose controller reports only 0 RPM. An empty

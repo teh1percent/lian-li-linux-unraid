@@ -212,14 +212,14 @@ class AsgardSource {
     return 'AsgardOS gave this app no Realm certificate (ASGARDOS_CA). Reinstall the app from the AsgardOS App Store.';
   }
 
-  get(pathname, config = this.config) {
-    return this.request(new URL(pathname, config.url), { token: config.token, ca: config.ca });
+  get(pathname, config = this.config, checkHost = false) {
+    return this.request(new URL(pathname, config.url), { token: config.token, ca: config.ca, checkHost });
   }
 
-  async read(config = this.config) {
+  async read(config = this.config, checkHost = false) {
     const [nodes, alertsView] = await Promise.all([
-      this.get('/api/v1/storage/nodes', config),
-      this.get('/api/v1/alerts', config).catch(() => null),
+      this.get('/api/v1/storage/nodes', config, checkHost),
+      this.get('/api/v1/alerts', config, checkHost).catch(() => null),
     ]);
     if (!Array.isArray(nodes)) throw new Error('AsgardOS sent an unexpected storage list');
     if (config.node && !nodes.some((node) => node.node === config.node)) throw new Error(`AsgardOS has no node called ${config.node}`);
@@ -257,19 +257,29 @@ class AsgardSource {
     const origin = cleanUrl(url);
     if (!origin) throw new Error('Use the AsgardOS address that starts with https://');
     const ca = await this.fetchCa(origin);
-    // The saved token is kept when the address answers with the same Realm
+    // The saved token is kept when the new address has the same Realm
     // certificate, so moving to another node of the same Realm needs no new
-    // token. It is safe: every request with the token checks that the server's
-    // certificate chains to that CA, which only this Realm's nodes have. A
-    // different certificate means a different Realm, which needs its own token.
+    // token. At a new address, the first read also checks that the server's
+    // own certificate was issued for that address, so the token only goes to
+    // the Realm node that lives there. A different certificate means a
+    // different Realm, which needs its own token.
+    const pasted = String(token || '').trim();
     const sameRealm = Boolean(this.config.ca) && ca === this.config.ca;
-    const next = { url: origin, token: String(token || '').trim() || (sameRealm ? this.config.token : ''), ca, node: String(node || '').trim() };
+    const next = { url: origin, token: pasted || (sameRealm ? this.config.token : ''), ca, node: String(node || '').trim() };
     if (!next.token) {
-      throw new Error(this.config.token
+      throw new Error(this.config.token && this.config.ca
         ? 'That address has a different Realm certificate. Paste a view-only API token for it.'
         : 'Paste a view-only API token from AsgardOS');
     }
-    await this.read(next);
+    const moved = !pasted && origin !== this.config.url;
+    try {
+      await this.read(next, moved);
+    } catch (error) {
+      if (moved && error.code === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+        throw new Error("That address's certificate is not issued for it. Paste the token again to use this address.");
+      }
+      throw error;
+    }
     this.reset(next);
     this.save();
   }
@@ -308,13 +318,13 @@ class AsgardSource {
 // GET a JSON (or raw) answer from AsgardOS. The certificate must chain to the
 // Realm's CA; the host name isn't checked, since nodes are often reached by
 // address and only this Realm's CA is trusted.
-function httpsRequest(url, { token, ca, insecure = false, raw = false }) {
+function httpsRequest(url, { token, ca, insecure = false, raw = false, checkHost = false }) {
   return new Promise((resolve, reject) => {
     const req = https.request(url, {
       method: 'GET',
       headers: { Accept: raw ? '*/*' : 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       timeout: REQUEST_TIMEOUT_MS,
-      ...(insecure ? { rejectUnauthorized: false } : { ca, checkServerIdentity: () => undefined }),
+      ...(insecure ? { rejectUnauthorized: false } : { ca, ...(checkHost ? {} : { checkServerIdentity: () => undefined }) }),
     }, (res) => {
       const chunks = [];
       let size = 0;
@@ -336,7 +346,7 @@ function httpsRequest(url, { token, ca, insecure = false, raw = false }) {
       });
     });
     req.on('timeout', () => req.destroy(new Error('AsgardOS did not answer in time')));
-    req.on('error', (error) => reject(new Error(error.code === 'ECONNREFUSED' ? 'Cannot reach AsgardOS at that address' : error.message)));
+    req.on('error', (error) => reject(Object.assign(new Error(error.code === 'ECONNREFUSED' ? 'Cannot reach AsgardOS at that address' : error.message), { code: error.code })));
     req.end();
   });
 }

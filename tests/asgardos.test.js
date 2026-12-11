@@ -147,7 +147,7 @@ test('connecting from the System page pins the Realm CA and saves the token priv
   await again.connect({ url: 'https://10.0.0.50:8443', token: '', node: '' });
   assert.strictEqual(again.view().url, 'https://10.0.0.50:8443');
   assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).token, 'secret');
-  assert.ok(calls.filter((call) => call.token === 'secret').every((call) => call.ca === CA && !call.insecure));
+  assert.ok(calls.filter((call) => call.token === 'secret').every((call) => call.ca === CA && !call.insecure && call.checkHost));
 
   // The saved token never goes to an address with another Realm certificate,
   // whether it is a new address or the same one.
@@ -233,4 +233,60 @@ test('screens and alerts are named after the platform', () => {
     setPlatform('Unraid');
   }
   assert.ok(buildTemplates('/run/lianli-stats').some((item) => item.name === 'Unraid alert: Parity errors'));
+});
+
+// Real TLS: a Realm CA, and node certificates with and without the address.
+function realmCerts() {
+  const { execFileSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lianli-tls-'));
+  const run = (...args) => execFileSync('openssl', args, { cwd: dir, stdio: 'pipe' });
+  run('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', 'ca.key', '-out', 'ca.pem', '-days', '1', '-subj', '/CN=Realm CA');
+  const leaf = (name, san) => {
+    fs.writeFileSync(path.join(dir, `${name}.ext`), `subjectAltName=${san}\nextendedKeyUsage=serverAuth\n`);
+    run('req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.csr`, '-subj', `/CN=${name}`);
+    run('x509', '-req', '-in', `${name}.csr`, '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-out', `${name}.pem`, '-days', '1', '-extfile', `${name}.ext`);
+    return { key: fs.readFileSync(path.join(dir, `${name}.key`)), cert: fs.readFileSync(path.join(dir, `${name}.pem`)) };
+  };
+  return { dir, ca: fs.readFileSync(path.join(dir, 'ca.pem'), 'utf8').trim(), here: leaf('here', 'IP:127.0.0.1'), elsewhere: leaf('elsewhere', 'IP:10.9.9.9,DNS:elsewhere') };
+}
+
+function realmNode(ca, pair, seen) {
+  const https = require('node:https');
+  const server = https.createServer(pair, (req, res) => {
+    if (req.url.startsWith('/api/v1/realm/ca')) return res.end(ca);
+    seen.push(req.headers.authorization || '');
+    res.setHeader('Content-Type', 'application/json');
+    res.end(req.url === '/api/v1/storage/nodes' ? JSON.stringify(nodes) : '{"active":[]}');
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+test('at a new address the saved token only goes to a node whose certificate names that address', async (t) => {
+  let certs;
+  try {
+    certs = realmCerts();
+  } catch {
+    t.skip('openssl is not installed');
+    return;
+  }
+  const file = path.join(certs.dir, 'asgardos.json');
+  const seen = [];
+  const good = await realmNode(certs.ca, certs.here, seen);
+  const bad = await realmNode(certs.ca, certs.elsewhere, seen);
+  try {
+    fs.writeFileSync(file, JSON.stringify({ url: 'https://10.0.0.5:8443', token: 'secret', ca: certs.ca, node: '' }));
+    const source = new AsgardSource({ file, env: {} });
+    await assert.rejects(source.connect({ url: `https://127.0.0.1:${bad.address().port}`, token: '', node: '' }), /not issued for it/);
+    assert.deepStrictEqual(seen, [], 'the token never reached the node with the other certificate');
+    await source.connect({ url: `https://127.0.0.1:${good.address().port}`, token: '', node: '' });
+    assert.ok(seen.includes('Bearer secret'));
+    // With a pasted token the address is trusted as before (nodes are often reached by an address their certificate lacks).
+    seen.length = 0;
+    await source.connect({ url: `https://127.0.0.1:${bad.address().port}`, token: 'pasted', node: '' });
+    assert.ok(seen.includes('Bearer pasted'));
+  } finally {
+    good.close();
+    bad.close();
+    fs.rmSync(certs.dir, { recursive: true, force: true });
+  }
 });
